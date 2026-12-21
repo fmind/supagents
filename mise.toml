@@ -20,31 +20,21 @@ quiet = true
 dir = "{{config_root}}"
 
 [tools]
-betterleaks = "1.10.1"
+arbitre = "3.0.0"
+betterleaks = "2.0.3"
 dprint = "0.66.1"
-jactionlint = "2.7.0"
 lefthook = "2.3.1"
 # Match the workstation Python 3.14 minor; CI also tests Python 3.12 and 3.15.
 python = "3.14.10"
+# Used implicitly by arbitre (check:actions) to lint workflow run: scripts.
 shellcheck = "0.12.0"
 uv = "0.13.13"
 
-[tools."github:github/gh-actions-lock"]
-bin = "gh-actions-lock"
-version = "0.5.1"
-
-[tools."github:github/gh-actions-lock".platforms]
-linux-arm64 = { asset_pattern = "linux-arm64" }
-linux-x64 = { asset_pattern = "linux-amd64" }
-macos-arm64 = { asset_pattern = "darwin-arm64" }
-
 [tasks.all]
-alias = "a"
 description = "Check, test, and build the project without rewriting source files"
 run = ["mise run check", "mise run test", "mise run build"]
 
 [tasks.install]
-alias = "i"
 description = "Install locked development dependencies and Git hooks"
 run = [
   "UV_MALWARE_CHECK=1 uv sync --locked --preview-features malware-check",
@@ -52,7 +42,6 @@ run = [
 ]
 
 [tasks.format]
-alias = "f"
 description = "Format all Python sources and project documents"
 depends = ["format:dprint", "format:python"]
 
@@ -82,7 +71,6 @@ uv run --locked ruff format --force-exclude -- "$@"
 '''
 
 [tasks.check]
-alias = "c"
 description = "Run all static checks in parallel"
 depends = ["check:local", "check:network"]
 
@@ -104,27 +92,18 @@ description = "Run network vulnerability checks (pre-push and security.yml)"
 depends = ["check:vuln"]
 
 [tasks."check:actions"]
-alias = "ca"
-description = "Lint GitHub Actions workflows, lockfile coverage, and shell snippets offline (jactionlint + shellcheck + gh-actions-lock)"
-run = [
-  "jactionlint --profile pedantic",
-  "gh-actions-lock --verify-local",
-]
+description = "Lint GitHub Actions workflows and shell snippets offline (arbitre + shellcheck)"
+run = ["arbitre --strict-exit"]
 
 [tasks."check:actions:online"]
-description = "Audit GitHub Actions workflows and lockfile provenance online (jactionlint + gh-actions-lock)"
-run = [
-  "jactionlint --online=strict --strict-exit",
-  "gh-actions-lock --verify",
-]
+description = "Audit GitHub Actions workflows online (arbitre)"
+run = ["arbitre --online=strict --strict-exit"]
 
 [tasks."check:deps"]
-alias = "cd"
 description = "Find missing, unused, transitive, and misplaced dependencies (deptry)"
 run = "uv run --locked deptry ."
 
 [tasks."check:format"]
-alias = "cf"
 description = "Check formatting, project metadata, and lockfile"
 run = [
   "uv run --locked validate-pyproject pyproject.toml",
@@ -134,20 +113,21 @@ run = [
 ]
 
 [tasks."check:leaks"]
-alias = "cs"
 description = "Scan working-tree files, including untracked files, for leaked secrets"
-run = "betterleaks dir . --config .betterleaks.toml --redact=100 --verbose --no-banner"
+run = [
+  "betterleaks config check --config .betterleaks.toml",
+  "betterleaks fs . --config .betterleaks.toml --redact=100 --no-banner",
+]
 
 [tasks."check:leaks:staged"]
 description = "Scan staged Git changes for leaked secrets"
-run = "betterleaks git --staged --config .betterleaks.toml --redact=100 --verbose --no-banner"
+run = "bash -euo pipefail -c 'git diff --cached --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ | betterleaks stdin --git-diff --config .betterleaks.toml --redact=100 --no-banner'"
 
 [tasks."check:leaks:full"]
 description = "Scan the complete Git history for leaked secrets"
-run = "betterleaks git --config .betterleaks.toml --redact=100 --verbose --no-banner"
+run = "betterleaks git --config .betterleaks.toml --redact=100 --no-banner"
 
 [tasks."check:lint"]
-alias = "cl"
 description = "Lint Python sources (ruff)"
 run = "uv run --locked ruff check ."
 
@@ -161,12 +141,10 @@ env = { MISE_LOCKED_SCOPES = "project" }
 run = ["mise tasks validate", "mise lock --check", "lefthook validate"]
 
 [tasks."check:types"]
-alias = "ct"
 description = "Type-check Python sources (ty)"
 run = "uv run --locked ty check"
 
 [tasks."check:vuln"]
-alias = "cv"
 description = "Audit locked Python dependencies for known vulnerabilities"
 run = "uv audit --preview-features audit-command --locked"
 
@@ -175,7 +153,6 @@ description = "Report installed host versions and synthetic agent discovery (no 
 run = "uv run --locked python scripts/check_hosts.py"
 
 [tasks.test]
-alias = "t"
 description = "Run offline tests with branch coverage and a visible randomly seed"
 env.TZ = "UTC"
 # Keep the pytest header (prints --randomly-seed for flake replay).
@@ -258,7 +235,6 @@ sys.exit(1 if (hits or pytest_rc or cov_rc) else 0)
 '''
 
 [tasks.coverage]
-alias = "v"
 description = "Write an HTML coverage report"
 depends = ["test"]
 run = "uv run --locked coverage html"
@@ -268,7 +244,6 @@ description = "Show per-file coverage from the last test run without rerunning t
 run = "uv run --locked coverage report"
 
 [tasks.build]
-alias = "b"
 description = "Build the documentation site and Python distributions"
 depends = ["build:docs", "build:package"]
 
@@ -293,11 +268,9 @@ run = [
 ]
 
 [tasks.clean]
-alias = "n"
 description = "Remove build artifacts and coverage files"
 run = "rm -rf .cache .coverage .coverage.* .pytest_cache .ruff_cache .ty_cache dist htmlcov site"
 
 [tasks.upgrade]
-alias = "u"
 description = "Upgrade locked Python dependencies within their constraints, refusing known malware"
 run = "UV_MALWARE_CHECK=1 uv sync --upgrade --preview-features malware-check"

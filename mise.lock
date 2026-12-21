@@ -2,28 +2,48 @@
 
 lockfile_version = 4
 
+[[tools.arbitre]]
+version = "3.0.0"
+backend = "packslip:github.com/jdx/arbitre"
+specifiers = ["3.0.0"]
+
+[tools.arbitre."platforms.linux-arm64"]
+checksum = "sha256:3102ab2308012ea3c82e2ed8b7c6209be533cae444a3f49b730e9649ba96bcac"
+url = "https://github.com/jdx/arbitre/releases/download/v3.0.0/arbitre_3.0.0_linux_arm64.tar.gz"
+signer = "sigstore-oidc:https://github.com/jdx/arbitre/.github/workflows/release-v3.yaml"
+
+[tools.arbitre."platforms.linux-x64"]
+checksum = "sha256:044b6c032ca208eb68f1a0d2f811ccf212d9cc1b7579ea1b850db130bf358a6d"
+url = "https://github.com/jdx/arbitre/releases/download/v3.0.0/arbitre_3.0.0_linux_amd64.tar.gz"
+signer = "sigstore-oidc:https://github.com/jdx/arbitre/.github/workflows/release-v3.yaml"
+
+[tools.arbitre."platforms.macos-arm64"]
+checksum = "sha256:85994f7c5d89817c2c06e95d809def4ef98ca921c59270331ff27552e21608f6"
+url = "https://github.com/jdx/arbitre/releases/download/v3.0.0/arbitre_3.0.0_darwin_arm64.tar.gz"
+signer = "sigstore-oidc:https://github.com/jdx/arbitre/.github/workflows/release-v3.yaml"
+
 [[tools.betterleaks]]
-version = "1.10.1"
+version = "2.0.3"
 backend = "aqua:betterleaks/betterleaks"
-specifiers = ["1.10.1"]
+specifiers = ["2.0.3"]
 
 [tools.betterleaks."platforms.linux-arm64"]
-checksum = "sha256:62a63199f9f61a6b5e5a6f58f048493db20fbc8c770014f4d903a4d97886e1bf"
-checksum_source = "mise-versions"
-url = "https://github.com/betterleaks/betterleaks/releases/download/v1.10.1/betterleaks_1.10.1_linux_arm64.tar.gz"
-url_api = "https://api.github.com/repos/betterleaks/betterleaks/releases/assets/740237676"
+checksum = "sha256:8790663ed57553f56aa8b750773c745fc900a5bf88055a224317fea37f096927"
+url = "https://github.com/betterleaks/betterleaks/releases/download/v2.0.3/betterleaks_2.0.3_linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/betterleaks/betterleaks/releases/assets/891866243"
+provenance = "cosign"
 
 [tools.betterleaks."platforms.linux-x64"]
-checksum = "sha256:c174b42d7aa60caf58c0c3e555c0e4bed01fe6b0d99a412bce777b5af4ce913e"
-checksum_source = "mise-versions"
-url = "https://github.com/betterleaks/betterleaks/releases/download/v1.10.1/betterleaks_1.10.1_linux_x64.tar.gz"
-url_api = "https://api.github.com/repos/betterleaks/betterleaks/releases/assets/740237681"
+checksum = "sha256:08300905d9c526a19712779ba05084a734ed9fdcc633da72a8ec4a708a6ba2ac"
+url = "https://github.com/betterleaks/betterleaks/releases/download/v2.0.3/betterleaks_2.0.3_linux_x64.tar.gz"
+url_api = "https://api.github.com/repos/betterleaks/betterleaks/releases/assets/891866116"
+provenance = "cosign"
 
 [tools.betterleaks."platforms.macos-arm64"]
-checksum = "sha256:ca91eb3b006f15478411f235b5e2712fb15cea74f6701ebadc2364efe0af1403"
-checksum_source = "mise-versions"
-url = "https://github.com/betterleaks/betterleaks/releases/download/v1.10.1/betterleaks_1.10.1_darwin_arm64.tar.gz"
-url_api = "https://api.github.com/repos/betterleaks/betterleaks/releases/assets/740237732"
+checksum = "sha256:66b4ee570aeb0a8183503c89f39c5f619a526756ddc07ceaf67e7903754b7fce"
+url = "https://github.com/betterleaks/betterleaks/releases/download/v2.0.3/betterleaks_2.0.3_darwin_arm64.tar.gz"
+url_api = "https://api.github.com/repos/betterleaks/betterleaks/releases/assets/891866110"
+provenance = "cosign"
 
 [[tools.dprint]]
 version = "0.66.1"
@@ -47,71 +67,6 @@ checksum = "sha256:7e63bdaab0aca2e806351301a838e7207b45f7466588aa0568ddd3609c6f4
 checksum_source = "mise-versions"
 url = "https://github.com/dprint/dprint/releases/download/0.66.1/dprint-aarch64-apple-darwin.zip"
 url_api = "https://api.github.com/repos/dprint/dprint/releases/assets/818551039"
-
-[[tools."github:github/gh-actions-lock"]]
-version = "0.5.1"
-backend = "github:github/gh-actions-lock"
-specifiers = ["0.5.1"]
-
-[tools."github:github/gh-actions-lock".options]
-asset_pattern = "linux-arm64"
-
-[tools."github:github/gh-actions-lock"."platforms.linux-arm64"]
-checksum = "sha256:b51f0ba96784950bf945272c7e0d3f9fb4c53d378b37070f8eb6cdbe71b190a8"
-checksum_source = "mise-versions"
-url = "https://github.com/github/gh-actions-lock/releases/download/v0.5.1/linux-arm64"
-url_api = "https://api.github.com/repos/github/gh-actions-lock/releases/assets/769472040"
-
-[[tools."github:github/gh-actions-lock"]]
-version = "0.5.1"
-backend = "github:github/gh-actions-lock"
-specifiers = ["0.5.1"]
-
-[tools."github:github/gh-actions-lock".options]
-asset_pattern = "linux-amd64"
-
-[tools."github:github/gh-actions-lock"."platforms.linux-x64"]
-checksum = "sha256:94009f287cfcc046ff371824824c203a8a44c981ca2dac344052744897c29c3a"
-checksum_source = "mise-versions"
-url = "https://github.com/github/gh-actions-lock/releases/download/v0.5.1/linux-amd64"
-url_api = "https://api.github.com/repos/github/gh-actions-lock/releases/assets/769472046"
-
-[[tools."github:github/gh-actions-lock"]]
-version = "0.5.1"
-backend = "github:github/gh-actions-lock"
-specifiers = ["0.5.1"]
-
-[tools."github:github/gh-actions-lock".options]
-asset_pattern = "darwin-arm64"
-
-[tools."github:github/gh-actions-lock"."platforms.macos-arm64"]
-checksum = "sha256:223fa3e843a560a23964a5d0e037f500ad42b4e0c57b995f1ec99766355ae11e"
-checksum_source = "mise-versions"
-url = "https://github.com/github/gh-actions-lock/releases/download/v0.5.1/darwin-arm64"
-url_api = "https://api.github.com/repos/github/gh-actions-lock/releases/assets/769471972"
-
-[[tools.jactionlint]]
-version = "2.7.0"
-backend = "packslip:github.com/jdx/jactionlint"
-specifiers = ["2.7.0"]
-
-[tools.jactionlint."platforms.linux-arm64"]
-checksum = "sha256:a615936cb17f36a9a6472d3a402a0752403b49c5cf18c1820cdbc74012759fa4"
-url = "https://github.com/jdx/jactionlint/releases/download/v2.7.0/jactionlint_2.7.0_linux_arm64.tar.gz"
-signer = "sigstore-oidc:https://github.com/jdx/jactionlint/.github/workflows/release.yaml"
-repository_ids = { repository = "1404951382" }
-
-[tools.jactionlint."platforms.linux-x64"]
-checksum = "sha256:a86405db17b2dd04c0b431d07da7c4cc3ff49f13f5b3c0f72d732d72af4bee7a"
-url = "https://github.com/jdx/jactionlint/releases/download/v2.7.0/jactionlint_2.7.0_linux_amd64.tar.gz"
-signer = "sigstore-oidc:https://github.com/jdx/jactionlint/.github/workflows/release.yaml"
-repository_ids = { repository = "1404951382" }
-
-[tools.jactionlint."platforms.macos-arm64"]
-checksum = "sha256:2d5b5cad53212b5d6eee235596715c24d25acbcdbe73e347fe49785395458814"
-url = "https://github.com/jdx/jactionlint/releases/download/v2.7.0/jactionlint_2.7.0_darwin_arm64.tar.gz"
-signer = "sigstore-oidc:https://github.com/jdx/jactionlint/.github/workflows/release.yaml"
-repository_ids = { repository = "1404951382" }
 
 [[tools.lefthook]]
 version = "2.3.1"
