@@ -1,0 +1,109 @@
+package sources_test
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/fmind/supagents/v3/internal/sources"
+)
+
+func writeFile(t *testing.T, dir, name, content string) string {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+var testTargets = map[string]bool{
+	"AGY": true, "CLAUDE": true, "CODEX": true, "OPENCODE": true,
+}
+
+func TestCollectDiamondAndSlotPreservation(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	writeFile(t, dir, "_common.md", "---\nCLAUDE:\n  APPEND_BODY: Shared.\nCODEX: {}\n---\n{{BODY}}\n\n## Footer\nEnd.\n")
+	writeFile(t, dir, "_a.md", "---\nextends: _common\nCLAUDE:\n  maxTurns: 10\nCODEX: false\n---\n## A\n{{BODY}}\n")
+	writeFile(t, dir, "_b.md", "---\nextends: _common\nCLAUDE:\n  maxTurns: 25\n---\n## B\n")
+	writeFile(t, dir, "leaf.md", "---\nextends: [_a, _b]\nname: leaf\n---\nMain.\n")
+
+	list, partials, errs := sources.Collect(dir, dir, true, testTargets, true)
+	if len(errs) > 0 {
+		t.Fatalf("unexpected errors: %+v", errs)
+	}
+	if len(partials) != 3 || len(list) != 1 {
+		t.Fatalf("got %d partials, %d sources", len(partials), len(list))
+	}
+	src := list[0]
+	if _, ok := src.Targets["CODEX"]; ok {
+		t.Fatal("expected CODEX opt-out to persist")
+	}
+	if strings.Count(src.Body, "## Footer") != 1 {
+		t.Fatalf("duplicate footer in body:\n%s", src.Body)
+	}
+	wantBody := "## A\n## B\n\nMain.\n\n## Footer\nEnd."
+	if src.Body != wantBody {
+		t.Fatalf("got body %q, want %q", src.Body, wantBody)
+	}
+	if got := src.Targets["CLAUDE"].AppendBody; got != "Shared." {
+		t.Fatalf("got append %q, want Shared.", got)
+	}
+}
+
+func TestCollectCyclesAndSymlinkPartialRejected(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	writeFile(t, dir, "_a.md", "---\nextends: _b\n---\n")
+	writeFile(t, dir, "_b.md", "---\nextends: _a\n---\n")
+	writeFile(t, dir, "leaf.md", "---\nextends: _a\n---\nBody.\n")
+
+	_, _, errs := sources.Collect(dir, dir, true, testTargets, true)
+	if len(errs) != 1 || !strings.Contains(errs[0].Message, "cyclic partial inheritance") {
+		t.Fatalf("expected single cycle error, got %+v", errs)
+	}
+
+	dir2 := t.TempDir()
+	realP := writeFile(t, dir2, "outside.md", "---\nCLAUDE: {}\n---\nBody.\n")
+	if err := os.Symlink(realP, filepath.Join(dir2, "_link.md")); err != nil {
+		t.Fatal(err)
+	}
+	_, _, errs2 := sources.Collect(dir2, dir2, true, testTargets, true)
+	if len(errs2) == 0 || !strings.Contains(errs2[0].Message, "symlinked partial") {
+		t.Fatalf("expected symlinked partial error, got %+v", errs2)
+	}
+}
+
+func TestCollectPartialFailureReportedOnce(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	writeFile(t, dir, "_bad.md", "---\nUNKNOWN: {}\n---\nBody.\n")
+	writeFile(t, dir, "one.md", "---\nextends: _bad\n---\nOne.\n")
+	writeFile(t, dir, "two.md", "---\nextends: _bad\n---\nTwo.\n")
+
+	_, _, errs := sources.Collect(dir, dir, true, testTargets, true)
+	if len(errs) != 1 {
+		t.Fatalf("expected single attributed partial error, got %+v", errs)
+	}
+	if !strings.HasSuffix(errs[0].Path, "_bad.md") {
+		t.Fatalf("expected error attributed to _bad.md, got %+v", errs[0])
+	}
+}
+
+func TestCollectSlotAmplificationRejected(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	writeFile(t, dir, "_a.md", "---\nCLAUDE: {}\n---\n{{BODY}}\n")
+	writeFile(t, dir, "_b.md", "---\nCLAUDE: {}\n---\n{{BODY}}\n{{BODY}}\n")
+	writeFile(t, dir, "leaf.md", "---\nextends: [_a, _b]\n---\nBody.\n")
+
+	_, _, errs := sources.Collect(dir, dir, true, testTargets, true)
+	if len(errs) == 0 || !strings.Contains(errs[0].Message, "at most one {{BODY}}") {
+		t.Fatalf("expected single {{BODY}} error, got %+v", errs)
+	}
+}

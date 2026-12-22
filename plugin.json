@@ -1,14 +1,15 @@
 {
-  "name": "agent-supagents",
-  "version": "2.1.0",
-  "description": "Maintain shared subagent instructions and generate native coding-tool configurations.",
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "supagents",
+  "version": "3.0.0",
+  "description": "Maintain shared subagent instructions across AI coding tools.",
   "author": {
     "name": "Médéric Hurier",
     "email": "github@fmind.dev",
     "url": "https://fmind.dev"
   },
-  "homepage": "https://fmind.github.io/agent-supagents/",
-  "repository": "https://github.com/fmind/agent-supagents",
+  "homepage": "https://github.com/fmind/supagents",
+  "repository": "https://github.com/fmind/supagents",
   "license": "MIT",
   "keywords": [
     "agent-skills",
@@ -17,10 +18,13 @@
     "claude-code",
     "codex",
     "cursor",
+    "factory-droid",
     "gemini-cli",
     "github-copilot",
     "grok",
     "kilo-code",
+    "kiro",
+    "mistral-vibe",
     "opencode",
     "pi-coding-agent",
     "subagent"

@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
 # Docs: https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
 name: Security
 on:
@@ -12,34 +13,36 @@ concurrency:
   group: security
   cancel-in-progress: true
 env:
-  UV_LOCKED: "1"
+  GOTOOLCHAIN: local
+  MISE_LOCKED: "1"
 jobs:
   scan:
-    name: Full-history, vulnerability, and workflow scan
+    name: Full-history scan
     runs-on: ubuntu-26.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
       - name: Checkout complete history
+        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Set up mise tools
+      - name: Set up security tools
+        id: setup
+        # Swap for jdx/mise-action on client repos.
         uses: fmind/.github/actions/setup-mise@7f13ef18ebeff1e3c8213218a8a1851fce11a2f5 # v2.2.0
         with:
+          tools: arbitre betterleaks go shellcheck
           cache: false
       - name: Scan complete Git history
-        run: mise run check:leaks:full
-      - name: Audit locked dependencies
-        run: mise run check:network
+        run: betterleaks git --config .betterleaks.toml --redact=100 --no-banner
+      - name: Audit Go vulnerabilities
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup.outcome == 'success' }}
+        run: mise run vuln
       - name: Audit workflows online
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ github.token }}
-        run: mise run check:actions:online
-      - name: Check lowest direct runtime dependencies
-        env:
-          UV_LOCKED: "0"
-          UV_MALWARE_CHECK: "1"
-        run: uv run --isolated --preview-features malware-check --no-build --exclude-newer 3d --resolution lowest-direct --no-dev --with 'pytest>=9.2' --with 'pytest-socket>=0.8.1' --with 'pytest-timeout>=2.4.0' --python 3.12 pytest -q
+        run: arbitre --online=strict --strict-exit

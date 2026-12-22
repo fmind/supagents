@@ -1,0 +1,221 @@
+package supagents_test
+
+import (
+	"encoding/json/v2"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/pelletier/go-toml/v2"
+
+	supagents "github.com/fmind/supagents/v3"
+	"github.com/fmind/supagents/v3/internal/frontmatter"
+)
+
+func parseSkillFrontmatter(t *testing.T, path string) (map[string]any, string) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	fmText, body, err := frontmatter.Split(text)
+	if err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	node, err := frontmatter.ParseMapping(fmText)
+	if err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	var fm map[string]any
+	if err := node.Decode(&fm); err != nil {
+		t.Fatalf("%s: decode: %v", path, err)
+	}
+	return fm, body
+}
+
+func assertSkillContract(t *testing.T, path, expectedName string) string {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := strings.Count(string(raw), "\n"); lines > 500 {
+		t.Errorf("%s has %d lines (> 500)", path, lines)
+	}
+	fm, body := parseSkillFrontmatter(t, path)
+	if len(fm) != 2 {
+		t.Errorf("%s: frontmatter has %d keys (%v), want only [name description]", path, len(fm), fm)
+	}
+	for _, forbidden := range []string{"license", "metadata", "allowed-tools", "compatibility", "disable-model-invocation"} {
+		if _, exists := fm[forbidden]; exists {
+			t.Errorf("%s: forbidden frontmatter key %q", path, forbidden)
+		}
+	}
+	if fm["name"] != expectedName {
+		t.Errorf("%s: name = %v, want %s", path, fm["name"], expectedName)
+	}
+	desc, _ := fm["description"].(string)
+	if strings.TrimSpace(desc) == "" || len(desc) > 180 {
+		t.Errorf("%s: description length %d out of [1,180]", path, len(desc))
+	}
+	return body
+}
+
+func TestUserSkillContract(t *testing.T) {
+	t.Parallel()
+	entries, err := os.ReadDir("skills")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		if e.IsDir() {
+			names = append(names, e.Name())
+		}
+	}
+	if !slices.Equal(names, []string{"supagent"}) {
+		t.Fatalf("skills dirs = %v, want [supagent]", names)
+	}
+	skillPath := filepath.Join("skills", "supagent", "SKILL.md")
+	raw, err := os.ReadFile(skillPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := strings.Count(string(raw), "\n"); lines > 110 {
+		t.Errorf("skills/supagent/SKILL.md has %d lines (> 110)", lines)
+	}
+	body := assertSkillContract(t, skillPath, "supagent")
+	if regexp.MustCompile(`\]\([^)]*\.\./`).MatchString(body) {
+		t.Error("skills/supagent/SKILL.md must not contain ../ links")
+	}
+}
+
+func TestRepoMaintainerSkills(t *testing.T) {
+	t.Parallel()
+	entries, err := os.ReadDir(filepath.Join(".agents", "skills"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		if e.IsDir() {
+			names = append(names, e.Name())
+		}
+	}
+	slices.Sort(names)
+	if !slices.Equal(names, []string{"harnesses", "release"}) {
+		t.Fatalf(".agents/skills dirs = %v, want [harnesses release]", names)
+	}
+	for _, name := range names {
+		assertSkillContract(t, filepath.Join(".agents", "skills", name, "SKILL.md"), name)
+	}
+}
+
+func TestPluginManifests(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile("plugin.json")
+	if err != nil {
+		t.Fatalf("missing plugin.json: %v", err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(data, &m); err != nil {
+		t.Fatalf("invalid JSON in plugin.json: %v", err)
+	}
+
+	version, _ := m["version"].(string)
+	if version == "" {
+		t.Fatal("plugin.json missing version")
+	}
+	if tag := os.Getenv("SUPAGENTS_RELEASE_TAG"); tag != "" {
+		want := strings.TrimPrefix(tag, "v")
+		if version != want {
+			t.Fatalf("plugin.json version %q != release tag %q", version, tag)
+		}
+	}
+	checks := map[string]string{
+		"$schema":     "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+		"name":        "supagents",
+		"description": "Maintain shared subagent instructions across AI coding tools.",
+		"homepage":    "https://github.com/fmind/supagents",
+		"repository":  "https://github.com/fmind/supagents",
+		"license":     "MIT",
+	}
+	for k, want := range checks {
+		if m[k] != want {
+			t.Errorf("plugin.json %s = %v, want %q", k, m[k], want)
+		}
+	}
+	if kw, ok := m["keywords"].([]any); !ok || len(kw) == 0 {
+		t.Errorf("plugin.json keywords must be a non-empty array, got %v", m["keywords"])
+	}
+	for _, removed := range []string{".claude-plugin/plugin.json", ".claude-plugin/marketplace.json", "gemini-extension.json"} {
+		if _, err := os.Stat(removed); !os.IsNotExist(err) {
+			t.Errorf("legacy manifest %s should be removed", removed)
+		}
+	}
+}
+
+func TestDocumentedReviewerCompilesForAllTargets(t *testing.T) {
+	t.Parallel()
+	cwd := t.TempDir()
+	res := supagents.Build(supagents.Options{
+		Scope:     supagents.ScopeProject,
+		CWD:       cwd,
+		SourceDir: "examples",
+		Strict:    true,
+	})
+	if len(res.FatalErrors) > 0 || res.ErrorCount() > 0 || res.WarningCount() > 0 {
+		t.Fatalf("examples/reviewer.md failed to compile cleanly: %+v", res)
+	}
+	if len(res.Plans) != 13 {
+		t.Fatalf("got %d plans, want 13", len(res.Plans))
+	}
+	for _, p := range res.Plans {
+		switch p.TargetName {
+		case "CODEX":
+			var parsed map[string]any
+			if err := toml.Unmarshal([]byte(p.Rendered), &parsed); err != nil {
+				t.Fatalf("CODEX TOML invalid: %v\n%s", err, p.Rendered)
+			}
+			if parsed["sandbox_mode"] != "read-only" {
+				t.Fatalf("unexpected sandbox_mode: %v", parsed["sandbox_mode"])
+			}
+			body, _ := parsed["developer_instructions"].(string)
+			if strings.TrimSpace(body) != strings.TrimSpace(p.Source.Body) {
+				t.Fatalf("CODEX body mismatch")
+			}
+		case "VIBE":
+			var parsed map[string]any
+			if err := toml.Unmarshal([]byte(p.Rendered), &parsed); err != nil {
+				t.Fatalf("VIBE TOML invalid: %v\n%s", err, p.Rendered)
+			}
+			if parsed["agent_type"] != "subagent" {
+				t.Fatalf("unexpected VIBE agent_type: %v", parsed["agent_type"])
+			}
+			body, _ := parsed["instructions"].(string)
+			if strings.TrimSpace(body) != strings.TrimSpace(p.Source.Body) {
+				t.Fatalf("VIBE body mismatch")
+			}
+		default:
+			_, body, err := frontmatter.Split(p.Rendered)
+			if err != nil {
+				t.Fatalf("%s frontmatter split: %v", p.TargetName, err)
+			}
+			if strings.TrimSpace(body) != strings.TrimSpace(p.Source.Body) {
+				t.Fatalf("%s body mismatch", p.TargetName)
+			}
+		}
+	}
+	checked := supagents.Check(supagents.Options{
+		Scope:     supagents.ScopeProject,
+		CWD:       cwd,
+		SourceDir: "examples",
+	})
+	if len(checked.Written) != 0 || len(checked.Orphans) != 0 {
+		t.Fatalf("expected idempotent check, got %+v", checked)
+	}
+}

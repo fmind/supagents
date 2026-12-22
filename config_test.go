@@ -1,0 +1,158 @@
+package supagents_test
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/google/go-cmp/cmp"
+
+	supagents "github.com/fmind/supagents/v3"
+)
+
+func TestDefaultTargets(t *testing.T) {
+	t.Parallel()
+	cfg := supagents.DefaultConfig()
+	want := []string{"AGY", "CLAUDE", "CODEX", "COPILOT", "CURSOR", "FACTORY", "GEMINI", "GROK", "KILO", "KIRO", "OPENCODE", "PI", "VIBE"}
+	if diff := cmp.Diff(want, cfg.TargetNames()); diff != "" {
+		t.Fatalf("TargetNames diff (-want +got):\n%s", diff)
+	}
+	copilot, _ := cfg.Target("copilot")
+	if copilot.FilenameSuffix != ".agent.md" {
+		t.Errorf("COPILOT suffix = %q, want .agent.md", copilot.FilenameSuffix)
+	}
+	codex, _ := cfg.Target("CODEX")
+	if codex.Format != supagents.FormatTOML || codex.FilenameSuffix != ".toml" || codex.BodyKey != "developer_instructions" {
+		t.Errorf("CODEX = %+v, want TOML .toml developer_instructions", codex)
+	}
+	vibe, _ := cfg.Target("VIBE")
+	if vibe.Format != supagents.FormatTOML || vibe.FilenameSuffix != ".toml" || vibe.BodyKey != "instructions" {
+		t.Errorf("VIBE = %+v, want TOML .toml instructions", vibe)
+	}
+	factory, _ := cfg.Target("FACTORY")
+	if factory.ProjectPath != ".factory/droids" || factory.GlobalPath != "~/.factory/droids" {
+		t.Errorf("FACTORY = %+v, unexpected paths", factory)
+	}
+	kiro, _ := cfg.Target("KIRO")
+	if kiro.ProjectPath != ".kiro/agents" || kiro.GlobalPath != "~/.kiro/agents" {
+		t.Errorf("KIRO = %+v, unexpected paths", kiro)
+	}
+}
+
+func TestLoadConfigOverridesAndValidation(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+
+	cfgPath := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(cfgPath, []byte("targets:\n  claude:\n    global_path: /custom/claude\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := supagents.LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	claude, _ := cfg.Target("CLAUDE")
+	if claude.GlobalPath != "/custom/claude" || claude.ProjectPath != ".claude/agents" {
+		t.Fatalf("unexpected CLAUDE config: %+v", claude)
+	}
+	if cfg.IsExplicitProject("CLAUDE") {
+		t.Fatal("global_path override must not mark project_path explicit")
+	}
+
+	projPath := filepath.Join(dir, "proj.yaml")
+	if err := os.WriteFile(projPath, []byte("targets:\n  claude:\n    project_path: .claude/agents\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	projCfg, err := supagents.LoadConfig(projPath)
+	if err != nil || !projCfg.IsExplicitProject("CLAUDE") {
+		t.Fatalf("expected explicit project target, err=%v", err)
+	}
+
+	badCases := []struct {
+		name string
+		yaml string
+		want string
+	}{
+		{"collision", "targets:\n  claude:\n    project_path: .a\n  CLAUDE:\n    project_path: .b\n", "duplicate"},
+		{"non_mapping", "- a\n- b\n", "mapping"},
+		{"unknown_top", "foo: bar\n", "unknown top-level"},
+		{"bad_target_val", "targets:\n  claude: nope\n", "mapping"},
+		{"bad_format", "targets:\n  CLAUDE:\n    format: xml\n", "format"},
+		{"bad_suffix", "targets:\n  CLAUDE:\n    filename_suffix: /bad\n", "filename_suffix"},
+		{"empty_path", "targets:\n  CLAUDE:\n    project_path: \"\"\n", "non-empty"},
+		{"alias", "targets:\n  a: &a\n    global_path: ~/.a\n    project_path: .a\n  b: *a\n", "aliases"},
+		{"non_alpha_name", "targets:\n  \"123\":\n    global_path: ~/.x\n    project_path: .x\n", "uppercase form"},
+		{"missing_pair", "targets:\n  MYTOOL:\n    global_path: ~/.my\n", "requires both"},
+		{"multi_doc", "targets: {}\n---\nextra: true\n", "single YAML document"},
+		{"empty_suffix", "targets:\n  CODEX:\n    filename_suffix: \"\"\n", "filename_suffix"},
+		{"dot_suffix", "targets:\n  CLAUDE:\n    filename_suffix: \".\"\n", "filename_suffix"},
+		{"dotdot_suffix", "targets:\n  CLAUDE:\n    filename_suffix: \"..\"\n", "filename_suffix"},
+		{"empty_format", "targets:\n  CODEX:\n    format: \"\"\n", "format"},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := filepath.Join(dir, tc.name+".yaml")
+			if err := os.WriteFile(p, []byte(tc.yaml), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := supagents.LoadConfig(p)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got err %v, want substring %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoadConfigDefaultBrokenSymlink(t *testing.T) {
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	cfgDir := filepath.Join(xdg, "supagents")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(xdg, "missing.yaml"), filepath.Join(cfgDir, "config.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := supagents.LoadConfig(""); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Fatalf("expected non-regular config error, got %v", err)
+	}
+
+	dirCfg := t.TempDir()
+	if _, err := supagents.LoadConfig(dirCfg); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Fatalf("expected non-regular explicit config error, got %v", err)
+	}
+}
+
+func TestDetectScope(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if got := supagents.DetectScope(dir); got != supagents.ScopeGlobal {
+		t.Fatalf("empty dir scope = %q, want global", got)
+	}
+	agents := filepath.Join(dir, ".agents")
+	if err := os.Mkdir(agents, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := supagents.DetectScope(dir); got != supagents.ScopeGlobal {
+		t.Fatalf(".agents without supagents scope = %q, want global", got)
+	}
+	sup := filepath.Join(agents, "supagents")
+	if err := os.Symlink(filepath.Join(dir, "missing"), sup); err != nil {
+		t.Fatal(err)
+	}
+	if got := supagents.DetectScope(dir); got != supagents.ScopeProject {
+		t.Fatalf("broken symlink scope = %q, want project", got)
+	}
+}
+
+func TestOutputDirLazyHomeExpansion(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	tc := supagents.TargetConfig{GlobalPath: "~/.foo", ProjectPath: ".foo"}
+	got, err := supagents.OutputDir(tc, supagents.ScopeGlobal, t.TempDir())
+	if err != nil || got != filepath.Join(home, ".foo") {
+		t.Fatalf("global OutputDir = (%q, %v)", got, err)
+	}
+}

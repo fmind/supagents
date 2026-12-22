@@ -1,8 +1,8 @@
 # https://pre-commit.com/#creating-new-hooks
 - id: supagents-build
   name: supagents build
-  description: Maintain shared subagent instructions and generate native coding-tool configurations.
+  description: Maintain shared subagent instructions across AI coding tools.
   entry: supagents build --project --strict
-  language: python
+  language: golang
   pass_filenames: false
   files: ^\.agents/supagents/_?[a-z0-9][a-z0-9_-]*\.md$

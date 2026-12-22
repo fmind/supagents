@@ -7,7 +7,7 @@ AGY:
   excludeDefaultComponents: true
   inheritMcp: false
   commandExecutionPolicy: "off"
-  tools: [view_file, grep_search]
+  tools: [read_file]
 CLAUDE:
   tools: Read, Glob, Grep
 CODEX:
@@ -16,6 +16,9 @@ COPILOT:
   tools: [read, search]
 CURSOR:
   readonly: true
+FACTORY:
+  model: inherit
+  tools: [Read, Grep, Glob, LS]
 GEMINI:
   kind: local
 GROK:
@@ -23,6 +26,8 @@ GROK:
   mcpInheritance: none
 KILO:
   mode: subagent
+KIRO:
+  tools: [read]
 OPENCODE:
   mode: subagent
   permission:
@@ -33,6 +38,9 @@ OPENCODE:
     list: allow
 PI:
   tools: read, grep, find, ls
+VIBE:
+  agent_type: subagent
+  enabled_tools: [read_file, grep]
 ---
 
 # Reviewer

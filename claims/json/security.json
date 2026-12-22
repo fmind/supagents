@@ -1,0 +1,102 @@
+{
+  "claims": [
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Reject YAML alias in source frontmatter"
+            },
+            {
+              "status": "passed",
+              "title": "Refuse unconfirmed auto-detected global cleanup"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "SEC-ALIAS",
+      "id_explicit": true,
+      "qualname": "TestClaimRejectsYAMLAliasesAndRequiresGlobalCleanConsent",
+      "section": null,
+      "source": {
+        "path": "claim_security_test.go"
+      },
+      "status": "implemented",
+      "summary": "Rejects YAML anchor aliases in frontmatter and refuses unconfirmed deletions in auto-detected global scope.",
+      "tags": [
+        "security",
+        "yaml"
+      ],
+      "title": "YAML aliases fail closed and auto-global clean requires consent"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [],
+          "status": "implemented",
+          "steps": []
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "SEC-OWNER",
+      "id_explicit": true,
+      "qualname": "TestClaimRefusesUnownedOverwrite",
+      "section": null,
+      "source": {
+        "path": "claim_security_test.go"
+      },
+      "status": "implemented",
+      "summary": "An existing output without the generated ownership marker aborts the entire build without touching siblings.",
+      "tags": [
+        "ownership",
+        "security"
+      ],
+      "title": "Build refuses to overwrite handwritten files before writing any target"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [],
+          "status": "implemented",
+          "steps": []
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "SEC-SCOPE",
+      "id_explicit": true,
+      "qualname": "TestClaimRejectsSymlinkOutputDirEscapingScope",
+      "section": null,
+      "source": {
+        "path": "claim_security_test.go"
+      },
+      "status": "implemented",
+      "summary": "Default project output directories that traverse a symlink escaping project scope abort build, check, and clean.",
+      "tags": [
+        "security",
+        "symlinks"
+      ],
+      "title": "Symlinked output directory escaping scope fails closed across commands"
+    }
+  ],
+  "counts": {
+    "broken": 0,
+    "implemented": 3,
+    "skipped": 0,
+    "todo": 0,
+    "total": 3
+  },
+  "description": "Ownership markers, symlink and scope confinement, YAML alias rejection, and global cleanup consent.",
+  "schema_version": 1,
+  "slug": "security",
+  "title": "Safety & Confinement"
+}

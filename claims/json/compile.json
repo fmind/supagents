@@ -1,0 +1,115 @@
+{
+  "claims": [
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [
+            {
+              "key": "targets",
+              "value": 13
+            }
+          ],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Scaffold reviewer without --target"
+            },
+            {
+              "status": "passed",
+              "title": "Build strictly and verify Codex and Vibe TOML parse"
+            },
+            {
+              "status": "passed",
+              "title": "Verify strict check reports 13 unchanged and 0 obsolete"
+            },
+            {
+              "status": "passed",
+              "title": "Delete source and clean orphaned outputs"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "COMP-ALL",
+      "id_explicit": true,
+      "qualname": "TestClaimInitBuildCheckCleanAllTargets",
+      "section": null,
+      "source": {
+        "path": "claim_compile_test.go"
+      },
+      "status": "implemented",
+      "summary": "Scaffolding without --target emits valid configurations for every bundled harness, including Codex and Vibe TOML, and passes strict check with zero drift.",
+      "tags": [
+        "compile",
+        "targets"
+      ],
+      "title": "Default init scaffolds all bundled targets and compiles cleanly"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [],
+          "status": "implemented",
+          "steps": []
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "COMP-CFG",
+      "id_explicit": true,
+      "qualname": "TestClaimCustomConfigAndChezmoiLayout",
+      "section": null,
+      "source": {
+        "path": "claim_compile_test.go"
+      },
+      "status": "implemented",
+      "summary": "Supports chezmoi-style source and output directories via --config and --source-dir.",
+      "tags": [
+        "chezmoi",
+        "config"
+      ],
+      "title": "Custom config and --source-dir redirect outputs without touching defaults"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [],
+          "status": "implemented",
+          "steps": []
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "COMP-DRIFT",
+      "id_explicit": true,
+      "qualname": "TestClaimCheckDetectsDriftAndDiff",
+      "section": null,
+      "source": {
+        "path": "claim_compile_test.go"
+      },
+      "status": "implemented",
+      "summary": "Running check --strict --diff fails with exit 1 and prints unified diffs while leaving disk untouched.",
+      "tags": [
+        "check",
+        "diff"
+      ],
+      "title": "Check detects missing, modified, and obsolete outputs without writing"
+    }
+  ],
+  "counts": {
+    "broken": 0,
+    "implemented": 3,
+    "skipped": 0,
+    "todo": 0,
+    "total": 3
+  },
+  "description": "End-to-end scaffolding, compilation, drift checking, listing, and cleanup across all bundled targets.",
+  "schema_version": 1,
+  "slug": "compile",
+  "title": "Compilation & Lifecycle"
+}

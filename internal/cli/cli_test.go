@@ -1,0 +1,191 @@
+package cli_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json/v2"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/fmind/supagents/v3/internal/cli"
+)
+
+func runInDir(t *testing.T, dir string, args ...string) (int, string, string) {
+	t.Helper()
+	t.Chdir(dir)
+	var out, errBuf bytes.Buffer
+	code := cli.Run(t.Context(), append([]string{"supagents"}, args...), strings.NewReader(""), &out, &errBuf, "3.0.0")
+	return code, out.String(), errBuf.String()
+}
+
+func TestBareVersionAndHelp(t *testing.T) {
+	dir := t.TempDir()
+	code, out, errOut := runInDir(t, dir)
+	if code != 2 || errOut == "" || out != "" {
+		t.Fatalf("bare got code=%d out=%q err=%q", code, out, errOut)
+	}
+	code, out, errOut = runInDir(t, dir, "--version")
+	if code != 0 || strings.TrimSpace(out) != "supagents 3.0.0" || errOut != "" {
+		t.Fatalf("version got code=%d out=%q err=%q", code, out, errOut)
+	}
+	code, out, errOut = runInDir(t, dir, "--help")
+	if code != 0 || !strings.Contains(out, "build") || !strings.Contains(out, "check") || errOut != "" {
+		t.Fatalf("help got code=%d out=%q err=%q", code, out, errOut)
+	}
+}
+
+func TestUnknownCommandAndFlagConflicts(t *testing.T) {
+	dir := t.TempDir()
+	code, _, errOut := runInDir(t, dir, "bogus")
+	if code != 2 || !strings.Contains(errOut, "unknown command") {
+		t.Fatalf("unknown cmd got code=%d err=%q", code, errOut)
+	}
+	code, _, _ = runInDir(t, dir, "build", "--global", "--project")
+	if code != 2 {
+		t.Fatalf("global+project got code=%d, want 2", code)
+	}
+	code, _, _ = runInDir(t, dir, "build", "--dry-run", "--check")
+	if code != 2 {
+		t.Fatalf("dry-run+check got code=%d, want 2", code)
+	}
+	code, _, _ = runInDir(t, dir, "init", "BAD_NAME", "--project")
+	if code != 2 {
+		t.Fatalf("invalid init name got code=%d, want 2", code)
+	}
+	code, _, _ = runInDir(t, dir, "init", "ok", "--project", "-t", "TYPO")
+	if code != 2 {
+		t.Fatalf("unknown target got code=%d, want 2", code)
+	}
+}
+
+func TestJSONWorkflowAcrossCommands(t *testing.T) {
+	dir := t.TempDir()
+	code, out, _ := runInDir(t, dir, "init", "reviewer", "--project", "-t", "claude", "-t", "codex", "--json")
+	if code != 0 {
+		t.Fatalf("init failed: %d %s", code, out)
+	}
+	var initEnv map[string]any
+	if err := json.Unmarshal([]byte(out), &initEnv); err != nil {
+		t.Fatalf("invalid init JSON: %v\n%s", err, out)
+	}
+	if initEnv["ok"] != true || initEnv["command"] != "init" {
+		t.Fatalf("unexpected init JSON: %+v", initEnv)
+	}
+
+	code, out, _ = runInDir(t, dir, "list", "--project", "--json")
+	if code != 0 {
+		t.Fatalf("list failed: %d", code)
+	}
+	var listEnv map[string]any
+	if err := json.Unmarshal([]byte(out), &listEnv); err != nil || listEnv["command"] != "list" {
+		t.Fatalf("unexpected list JSON: %v %s", err, out)
+	}
+
+	code, out, _ = runInDir(t, dir, "build", "--project", "--strict", "--json")
+	if code != 0 {
+		t.Fatalf("build failed: %d", code)
+	}
+	var buildEnv map[string]any
+	if err := json.Unmarshal([]byte(out), &buildEnv); err != nil || buildEnv["command"] != "build" {
+		t.Fatalf("unexpected build JSON: %v %s", err, out)
+	}
+
+	code, out, _ = runInDir(t, dir, "check", "--project", "--strict", "--json")
+	if code != 0 {
+		t.Fatalf("check failed: %d", code)
+	}
+	var checkEnv map[string]any
+	if err := json.Unmarshal([]byte(out), &checkEnv); err != nil || checkEnv["ok"] != true {
+		t.Fatalf("unexpected check JSON: %v %s", err, out)
+	}
+
+	if err := os.Remove(filepath.Join(dir, ".agents", "supagents", "reviewer.md")); err != nil {
+		t.Fatal(err)
+	}
+	code, out, _ = runInDir(t, dir, "clean", "--project", "--dry-run", "--json")
+	if code != 0 {
+		t.Fatalf("clean dry-run failed: %d", code)
+	}
+	var cleanEnv map[string]any
+	if err := json.Unmarshal([]byte(out), &cleanEnv); err != nil || cleanEnv["dry_run"] != true {
+		t.Fatalf("unexpected clean JSON: %v %s", err, out)
+	}
+}
+
+func TestAutoGlobalCleanRequiresConsent(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	work := t.TempDir()
+
+	srcDir := filepath.Join(home, ".agents", "supagents")
+	if err := os.MkdirAll(srcDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(srcDir, "agent.md")
+	if err := os.WriteFile(src, []byte("---\nname: agent\nCLAUDE: {}\n---\nBody.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errOut := runInDir(t, work, "build"); code != 0 {
+		t.Fatalf("global build failed: %d %s", code, errOut)
+	}
+	if err := os.Remove(src); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errOut := runInDir(t, work, "clean", "--no-input")
+	if code != 1 || !strings.Contains(errOut, "refusing to remove") {
+		t.Fatalf("expected consent refusal, got code=%d err=%q", code, errOut)
+	}
+	code, out, _ := runInDir(t, work, "clean", "--yes")
+	if code != 0 || !strings.Contains(out, "removed") {
+		t.Fatalf("expected global clean --yes success, got code=%d out=%q", code, out)
+	}
+}
+
+func TestSignalExitCodesAndEmptyDiffJSON(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+
+	ctxInt, cancelInt := context.WithCancelCause(t.Context())
+	cancelInt(cli.ErrSIGINT)
+	var out, errBuf bytes.Buffer
+	if code := cli.Run(ctxInt, []string{"supagents", "list", "--project"}, strings.NewReader(""), &out, &errBuf, "3.0.0"); code != 130 {
+		t.Fatalf("SIGINT exit code = %d, want 130", code)
+	}
+
+	ctxTerm, cancelTerm := context.WithCancelCause(t.Context())
+	cancelTerm(cli.ErrSIGTERM)
+	if code := cli.Run(ctxTerm, []string{"supagents", "list", "--project"}, strings.NewReader(""), &out, &errBuf, "3.0.0"); code != 143 {
+		t.Fatalf("SIGTERM exit code = %d, want 143", code)
+	}
+
+	if code, _, errOut := runInDir(t, dir, "init", "reviewer", "--project", "-t", "claude"); code != 0 {
+		t.Fatalf("init failed: %d %s", code, errOut)
+	}
+	if code, _, errOut := runInDir(t, dir, "build", "--project", "--strict"); code != 0 {
+		t.Fatalf("build failed: %d %s", code, errOut)
+	}
+	code, jsonOut, errOut := runInDir(t, dir, "check", "--project", "--diff", "--json")
+	if code != 0 {
+		t.Fatalf("check --diff --json failed: %d %s", code, errOut)
+	}
+	var env map[string]any
+	if err := json.Unmarshal([]byte(jsonOut), &env); err != nil {
+		t.Fatalf("invalid JSON: %v\n%s", err, jsonOut)
+	}
+	diffs, ok := env["diffs"].(map[string]any)
+	if !ok || len(diffs) != 0 {
+		t.Fatalf("expected empty diffs object in JSON, got %#v (raw=%s)", env["diffs"], jsonOut)
+	}
+}
+
+func TestSanitizeDiffForTTY(t *testing.T) {
+	t.Parallel()
+	in := "+ok\n+\x1b[1A\x1b[2Keval\t\x07\u2028"
+	got := cli.SanitizeDiffForTTY(in)
+	want := `+ok` + "\n" + `+\x1b[1A\x1b[2Keval` + "\t" + `\u0007\u2028`
+	if got != want {
+		t.Fatalf("SanitizeDiffForTTY = %q, want %q", got, want)
+	}
+}

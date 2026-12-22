@@ -4,9 +4,8 @@
   "lineWidth": 120,
   "excludes": [
     "mise.lock",
-    "uv.lock",
-    "**/site/**",
-    "tests/fixtures/**"
+    "claims/",
+    "testdata/**"
   ],
   "markdown": {
     "textWrap": "never"

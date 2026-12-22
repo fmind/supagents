@@ -1,29 +1,56 @@
 ---
 name: release
-description: "Prepare, tag, publish, and verify a supagents release to PyPI, GitHub Releases, and GitHub Pages when authorized."
-license: MIT
-metadata:
-  kind: task
-  author: Médéric HURIER (Fmind)
-  source: github.com/fmind/agent-supagents/tree/main/.agents/skills/release
-  created: "2026-11-15"
-  updated: "2026-12-07"
+description: "Prepare, tag, publish, and verify a supagents Go release via GoReleaser, GitHub Releases, and the Go module proxy."
 ---
 
 # Release
 
-Repo-specific checklist for **explicitly authorized** `supagents` releases; generic SemVer, tag immutability, and verification rules live in global `git-delivery` (`release`). `cd.yml` owns PyPI Trusted Publishing, attestations, GitHub Releases, and tag-synced GitHub Pages deployment (the `github-pages` environment must restrict deployments to `v*` tags).
+Repo-specific checklist for explicitly authorized `supagents` releases.
+
+The `cd.yml` workflow gates every version tag on `ci.yml`, verifies `plugin.json` matches the tag, publishes static binaries with provenance, and warms `proxy.golang.org`.
 
 ## Workflow
 
-1. **Bump manifests in lockstep**: run `uv version X.Y.Z` (`pyproject.toml` + `uv.lock`), set `"version": "X.Y.Z"` in `.claude-plugin/plugin.json`, `gemini-extension.json`, and `plugin.json`, and curate `CHANGELOG.md` (`## [X.Y.Z] - YYYY-MM-DD`; never `git-cliff -o`).
-1. **Qualify locally**: run `uv run --locked python scripts/verify_release.py "vX.Y.Z"`, `mise run all`, `mise run check:hosts` (update `docs/compatibility.md` if observed host versions changed), and `mise run clean`.
-1. **Commit, push, and gate CI**: commit `chore(release): vX.Y.Z` (let Lefthook run; no `--no-verify`), push `origin main`, and wait for exact-HEAD CI to pass.
-1. **Tag to publish**: tag with `-m` (keeps git tag signing enabled) and watch `cd.yml`:
+### 1. Bump version in lockstep
 
-   ```bash
-   git tag "vX.Y.Z" -m "vX.Y.Z" "$(git rev-parse HEAD)"
-   git push origin "refs/tags/vX.Y.Z"
-   ```
+- Set `version` to `X.Y.Z` in [plugin.json](../../../plugin.json).
+- Update the fallback `version` variable in [main.go](../../../cmd/supagents/main.go).
 
-1. **Verify publication**: confirm peeled remote tag, PyPI `supagents` + PEP 740 provenance, immutable GitHub Release + `gh attestation verify` (`fmind/agent-supagents/.github/workflows/cd.yml`), live Pages (`https://fmind.github.io/agent-supagents/`), and `uvx --refresh supagents@X.Y.Z --version`. Rerun transient CD errors via `gh run rerun <id> --failed`.
+### 2. Qualify locally
+
+- Run the manifest version check, full gate, host probe, and GoReleaser snapshot build before committing.
+
+```bash
+SUPAGENTS_RELEASE_TAG="vX.Y.Z" go test -count=1 -run '^TestPluginManifests$' .
+mise run all
+mise run hosts
+goreleaser release --snapshot --clean
+mise run clean
+```
+
+### 3. Commit, push, and tag
+
+- Commit `chore(release): vX.Y.Z` with Lefthook enabled, push `origin main`, and wait for exact-HEAD CI to pass.
+- Create a signed annotated tag and push it to trigger `cd.yml`.
+
+```bash
+git tag "vX.Y.Z" -m "vX.Y.Z" "$(git rev-parse HEAD)"
+git push origin "refs/tags/vX.Y.Z"
+```
+
+### 4. Verify publication
+
+- Confirm GitHub Release assets and `checksums.txt` are published.
+- Verify provenance with `gh attestation verify` and test installation via `go install github.com/fmind/supagents/v3/cmd/supagents@vX.Y.Z`.
+
+## Gotchas
+
+### Release boundaries
+
+- **Never bypass hooks or CI**: Leave Lefthook checks enabled and wait for exact-HEAD CI before pushing tags.
+- **Keep tags immutable**: Never move or delete a published release tag once pushed.
+
+## Documentation
+
+- [CD workflow](../../../.github/workflows/cd.yml)
+- [GoReleaser config](../../../.goreleaser.yaml)

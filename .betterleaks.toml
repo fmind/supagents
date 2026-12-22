@@ -4,8 +4,11 @@
 minVersion = "2.0.0"
 
 prefilter = '''
-(attributes["git.sha"] ?? "") == "" && matchesAny(attributes["path"] ?? "", [
-  `^(?:\./)?(?:\.git|\.venv|\.cache|\.pytest_cache|\.ruff_cache|\.ty_cache|dist|htmlcov|site)(?:/|$)`,
+!("git.sha" in attributes) && startsWithAny(trimPrefix(attributes["path"], "./"), [
+  ".git/",
+  "bin/",
+  "dist/",
+  "tmp/",
 ])
 '''
 

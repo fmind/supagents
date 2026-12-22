@@ -1,17 +1,13 @@
 # Docs: https://git-scm.com/docs/gitignore
-*.py[co]
-.cache/
-.coverage*
+
+*.prof
+*.test
 .env*
 !.env.example
-.pytest_cache/
-.ruff_cache/
-.ty_cache/
-.venv/
-__pycache__/
+bin/
+coverage.out
 dist/
-htmlcov/
-site/
+tmp/
 
 # Local agent compile outputs and scratch prompts
 .agents/*
@@ -19,9 +15,12 @@ site/
 .claude/
 .codex/
 .cursor/
+.factory/
 .gemini/
 .github/agents/
 .grok/
 .kilo/
+.kiro/
 .opencode/
 .pi/agents/
+.vibe/

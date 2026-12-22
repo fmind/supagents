@@ -1,9 +1,10 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
 # Docs: https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
 name: CD
 on:
   push:
     tags:
-      - "v*"
+      - "v[0-9]*.[0-9]*.[0-9]*"
 permissions: {}
 defaults:
   run:
@@ -12,167 +13,57 @@ concurrency:
   group: cd-${{ github.ref }}
   cancel-in-progress: false
 env:
-  UV_LOCKED: "1"
+  GOTOOLCHAIN: local
+  MISE_LOCKED: "1"
 jobs:
   ci:
-    name: Qualify tagged revision
-    # A tag-triggered workflow already pins the caller's exact tag commit.
+    name: Gate release commit
     uses: $/.github/workflows/ci.yml
     permissions:
       contents: read
-  build:
-    name: Build distributions and docs
+  release:
+    name: Release Go binaries
     needs: ci
     runs-on: ubuntu-26.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
-      contents: read
+      contents: write # publish GitHub Release artifacts and checksums
+      id-token: write # GitHub artifact provenance attestation (actions/attest)
+      attestations: write # publish build provenance attestations for release archives
+      artifact-metadata: write # associate provenance with repository release artifacts
     steps:
-      - name: Checkout repository
+      - name: Checkout tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
-      - name: Set up mise tools
+      - name: Install toolchain
+        # Swap for jdx/mise-action on client repos.
         uses: fmind/.github/actions/setup-mise@7f13ef18ebeff1e3c8213218a8a1851fce11a2f5 # v2.2.0
         with:
-          tools: python uv
+          tools: go goreleaser
           cache: false
-      - name: Verify release manifests and changelog
+      - name: Verify plugin manifests match tag
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: uv run --locked python scripts/verify_release.py "$RELEASE_TAG"
-      - name: Build and smoke-test package
-        run: mise run build:package
-      - name: Build documentation site
-        run: mise run build:docs
-      - name: Record distribution hashes
-        run: sha256sum dist/*.whl dist/*.tar.gz > python-package.sha256
-      - name: Upload distributions
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: python-package-distributions
-          path: |
-            dist/*.whl
-            dist/*.tar.gz
-            python-package.sha256
-          if-no-files-found: error
-          retention-days: 1
-      - name: Upload documentation artifact
-        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
-        with:
-          path: site
-  attest:
-    name: Attest distributions
-    needs: build
-    runs-on: ubuntu-26.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      id-token: write # Authenticate GitHub artifact provenance.
-      attestations: write # Publish build provenance attestations on GitHub.
-      artifact-metadata: write # Associate provenance with repository artifacts.
-    steps:
-      - name: Download distributions
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: python-package-distributions
-      - name: Verify distribution hashes
-        run: sha256sum --check --strict python-package.sha256
-      - name: Verify distribution count
-        run: test "$(find dist -maxdepth 1 -type f | wc -l)" -eq 2
-      - name: Attest distribution provenance
+          SUPAGENTS_RELEASE_TAG: ${{ github.ref_name }}
+        run: go test -count=1 -run '^TestPluginManifests$' .
+      - name: Upload draft release artifacts
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: goreleaser release --clean --draft
+      - name: Attest release checksums
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: |
-            dist/*.whl
-            dist/*.tar.gz
-  publish:
-    name: Publish to PyPI
-    needs: attest
-    runs-on: ubuntu-26.04
-    timeout-minutes: 10
-    environment:
-      name: pypi
-      url: https://pypi.org/p/supagents
-    permissions:
-      id-token: write # Authenticate to PyPI Trusted Publishing and create PEP 740 attestations.
-    steps:
-      - name: Download distributions
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: python-package-distributions
-      - name: Verify distribution hashes
-        run: sha256sum --check --strict python-package.sha256
-      - name: Verify distribution count
-        run: test "$(find dist -maxdepth 1 -type f | wc -l)" -eq 2
-      - name: Publish distributions to PyPI
-        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
-        with:
-          packages-dir: dist/
-          skip-existing: true
-  release:
-    name: Publish GitHub release
-    needs: publish
-    runs-on: ubuntu-26.04
-    timeout-minutes: 5
-    permissions:
-      contents: write # Publish the GitHub release after PyPI succeeds.
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Download distributions
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: python-package-distributions
-      - name: Verify distribution hashes
-        run: sha256sum --check --strict python-package.sha256
-      - name: Verify distribution count
-        run: test "$(find dist -maxdepth 1 -type f | wc -l)" -eq 2
-      - name: Extract release notes
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: python3 scripts/verify_release.py "$RELEASE_TAG" --notes > "$RUNNER_TEMP/release-notes.md"
-      - name: Publish verified GitHub release
+          subject-checksums: dist/checksums.txt
+      - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: |
-          gh release create "$RELEASE_TAG" dist/*.whl dist/*.tar.gz --draft --verify-tag --title "$RELEASE_TAG" --notes-file "$RUNNER_TEMP/release-notes.md"
-          gh release download "$RELEASE_TAG" --dir "$RUNNER_TEMP/release-assets"
-          diff --recursive dist "$RUNNER_TEMP/release-assets"
-          gh release edit "$RELEASE_TAG" --draft=false --verify-tag
-  publish-github-pages:
-    name: Publish GitHub Pages
-    needs: release
-    runs-on: ubuntu-26.04
-    timeout-minutes: 5
-    concurrency:
-      group: github-pages
-      cancel-in-progress: false
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    permissions:
-      contents: read
-      pages: write # Publish verified docs artifact to GitHub Pages.
-      id-token: write # Authenticate GitHub Pages deployment via OIDC.
-    steps:
-      - name: Check latest release tag
-        id: latest
+          TAG: ${{ github.ref_name }}
+        run: gh release edit "$TAG" --draft=false --verify-tag
+      - name: Warm Go module proxy
         env:
-          GH_TOKEN: ${{ github.token }}
+          GOPROXY: https://proxy.golang.org
+          TAG: ${{ github.ref_name }}
         run: |
-          latest="$(
-            gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --jq '.[].ref' \
-              | sed 's|^refs/tags/||' \
-              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
-              | LC_ALL=C sort -V \
-              | tail -n 1
-          )"
-          echo "tag=$latest" >> "$GITHUB_OUTPUT"
-      - name: Deploy documentation
-        id: deployment
-        if: ${{ steps.latest.outputs.tag == github.ref_name }}
-        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+          module="$(go list -m)"
+          go list -m "${module}@${TAG}"

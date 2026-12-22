@@ -1,0 +1,235 @@
+{
+  "counts": {
+    "broken": 0,
+    "implemented": 10,
+    "skipped": 0,
+    "todo": 0,
+    "total": 10
+  },
+  "formats": [
+    "json",
+    "markdown"
+  ],
+  "modules": [
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 2,
+        "skipped": 0,
+        "todo": 0,
+        "total": 2
+      },
+      "json": "json/cli.json",
+      "markdown": "cli.md",
+      "slug": "cli",
+      "summary": "Help, version, exit codes, JSON envelopes, environment overrides, and color controls.",
+      "title": "CLI Contract"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 3,
+        "skipped": 0,
+        "todo": 0,
+        "total": 3
+      },
+      "json": "json/compile.json",
+      "markdown": "compile.md",
+      "slug": "compile",
+      "summary": "End-to-end scaffolding, compilation, drift checking, listing, and cleanup across all bundled targets.",
+      "title": "Compilation & Lifecycle"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 2,
+        "skipped": 0,
+        "todo": 0,
+        "total": 2
+      },
+      "json": "json/partials.json",
+      "markdown": "partials.md",
+      "slug": "partials",
+      "summary": "Deduplicated post-order DAG inheritance for _*.md partials, {{BODY}} slots, and opt-outs.",
+      "title": "Partial Inheritance"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 3,
+        "skipped": 0,
+        "todo": 0,
+        "total": 3
+      },
+      "json": "json/security.json",
+      "markdown": "security.md",
+      "slug": "security",
+      "summary": "Ownership markers, symlink and scope confinement, YAML alias rejection, and global cleanup consent.",
+      "title": "Safety & Confinement"
+    }
+  ],
+  "open_items": [],
+  "schema_version": 1,
+  "tags": [
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 1,
+        "skipped": 0,
+        "todo": 0,
+        "total": 1
+      },
+      "tag": "check"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 1,
+        "skipped": 0,
+        "todo": 0,
+        "total": 1
+      },
+      "tag": "chezmoi"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 2,
+        "skipped": 0,
+        "todo": 0,
+        "total": 2
+      },
+      "tag": "cli"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 1,
+        "skipped": 0,
+        "todo": 0,
+        "total": 1
+      },
+      "tag": "compile"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 1,
+        "skipped": 0,
+        "todo": 0,
+        "total": 1
+      },
+      "tag": "config"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 1,
+        "skipped": 0,
+        "todo": 0,
+        "total": 1
+      },
+      "tag": "diff"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 1,
+        "skipped": 0,
+        "todo": 0,
+        "total": 1
+      },
+      "tag": "env"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 1,
+        "skipped": 0,
+        "todo": 0,
+        "total": 1
+      },
+      "tag": "exit-codes"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 1,
+        "skipped": 0,
+        "todo": 0,
+        "total": 1
+      },
+      "tag": "inheritance"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 1,
+        "skipped": 0,
+        "todo": 0,
+        "total": 1
+      },
+      "tag": "json"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 1,
+        "skipped": 0,
+        "todo": 0,
+        "total": 1
+      },
+      "tag": "ownership"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 2,
+        "skipped": 0,
+        "todo": 0,
+        "total": 2
+      },
+      "tag": "partials"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 4,
+        "skipped": 0,
+        "todo": 0,
+        "total": 4
+      },
+      "tag": "security"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 1,
+        "skipped": 0,
+        "todo": 0,
+        "total": 1
+      },
+      "tag": "symlinks"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 1,
+        "skipped": 0,
+        "todo": 0,
+        "total": 1
+      },
+      "tag": "targets"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 1,
+        "skipped": 0,
+        "todo": 0,
+        "total": 1
+      },
+      "tag": "yaml"
+    }
+  ]
+}

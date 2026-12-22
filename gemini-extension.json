@@ -1,5 +1,0 @@
-{
-  "name": "agent-supagents",
-  "version": "2.1.0",
-  "description": "Maintain shared subagent instructions and generate native coding-tool configurations."
-}

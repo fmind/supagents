@@ -1,0 +1,76 @@
+{
+  "claims": [
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [],
+          "status": "implemented",
+          "steps": []
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "PART-DAG",
+      "id_explicit": true,
+      "qualname": "TestClaimPartialDiamondAndOptOut",
+      "section": null,
+      "source": {
+        "path": "claim_partials_test.go"
+      },
+      "status": "implemented",
+      "summary": "Multiple parents extending a shared base merge once in post-order, preserve {{BODY}} slots, and respect explicit target opt-outs.",
+      "tags": [
+        "inheritance",
+        "partials"
+      ],
+      "title": "Diamond partial inheritance deduplicates ancestors and honors TARGET: false"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Reject cyclic partial inheritance before writing outputs"
+            },
+            {
+              "status": "passed",
+              "title": "Reject symlinked partial before writing outputs"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "PART-FAIL",
+      "id_explicit": true,
+      "qualname": "TestClaimPartialCycleAndSymlinkFailClosed",
+      "section": null,
+      "source": {
+        "path": "claim_partials_test.go"
+      },
+      "status": "implemented",
+      "summary": "Invalid partial graphs and symlinked _*.md files abort compilation cleanly with exit code 1.",
+      "tags": [
+        "partials",
+        "security"
+      ],
+      "title": "Cyclic and symlinked partials fail closed before any writes"
+    }
+  ],
+  "counts": {
+    "broken": 0,
+    "implemented": 2,
+    "skipped": 0,
+    "todo": 0,
+    "total": 2
+  },
+  "description": "Deduplicated post-order DAG inheritance for _*.md partials, {{BODY}} slots, and opt-outs.",
+  "schema_version": 1,
+  "slug": "partials",
+  "title": "Partial Inheritance"
+}

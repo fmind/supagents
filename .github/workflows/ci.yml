@@ -1,58 +1,61 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
 # Docs: https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
 name: CI
 on:
   push:
     branches: [main]
   pull_request:
-  workflow_call: # CD runs these jobs on the tagged commit before publishing.
+  workflow_call: # CD runs this gate on the tagged commit before creating a GitHub release
   workflow_dispatch:
 permissions: {}
 defaults:
   run:
     shell: bash
 concurrency:
-  # Keep a literal prefix so workflow_call from CD does not share or cancel CD's group.
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
 env:
-  UV_LOCKED: "1"
+  GOTOOLCHAIN: local
+  MISE_LOCKED: "1"
 jobs:
-  qualify:
-    name: Qualify (${{ matrix.os }})
+  ci:
+    name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-26.04, macos-15]
+        include:
+          - name: Validate repository
+            os: ubuntu-26.04
+            tools: ""
+            full: true
+          - name: Test on macOS
+            os: macos-15
+            tools: go gotestsum
+            full: false
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: ${{ github.event_name != 'pull_request' && 1 || 0 }}
           persist-credentials: false
-      - name: Set up mise tools
+      - name: Install toolchain
+        # Swap for jdx/mise-action on client repos.
         uses: fmind/.github/actions/setup-mise@7f13ef18ebeff1e3c8213218a8a1851fce11a2f5 # v2.2.0
         with:
-          cache: ${{ !startsWith(github.ref, 'refs/tags/') }}
+          tools: ${{ matrix.tools }}
+      - name: Download Go modules
+        run: go mod download
       - name: Run canonical gate
+        if: ${{ matrix.full }}
         run: mise run all
-      - name: Audit PR test diff and branch coverage
-        if: ${{ runner.os == 'Linux' && github.event_name == 'pull_request' }}
-        run: mise run check:test-diff
-      - name: Publish diff-cover summary
-        if: ${{ !cancelled() && runner.os == 'Linux' && github.event_name == 'pull_request' }}
-        run: |
-          if [ -f .cache/diff-cover.md ]; then
-            cat .cache/diff-cover.md >> "$GITHUB_STEP_SUMMARY"
-          fi
-      - name: Reject generated drift
+      - name: Run offline test suite
+        if: ${{ !matrix.full }}
+        run: mise run test
+      - name: Audit Go vulnerabilities
+        if: ${{ matrix.full && github.event_name == 'pull_request' }}
+        run: mise run vuln
+      - name: Verify no changes
         run: git status --short && [ -z "$(git status --porcelain)" ]
-      - name: Check minimum Python (3.12)
-        if: ${{ runner.os == 'Linux' }}
-        run: uv run --locked --isolated --python 3.12 pytest -q
-      - name: Check latest Python (3.15)
-        if: ${{ runner.os == 'Linux' }}
-        run: uv run --locked --isolated --python 3.15 pytest -q

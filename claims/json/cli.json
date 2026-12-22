@@ -1,0 +1,68 @@
+{
+  "claims": [
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [],
+          "status": "implemented",
+          "steps": []
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "CLI-EXIT",
+      "id_explicit": true,
+      "qualname": "TestClaimCLIExitCodesAndHelp",
+      "section": null,
+      "source": {
+        "path": "claim_cli_test.go"
+      },
+      "status": "implemented",
+      "summary": "Bare invocations and invalid flags exit 2; --help and --version exit 0 without touching disk.",
+      "tags": [
+        "cli",
+        "exit-codes"
+      ],
+      "title": "CLI honors side-effect-free help, version, and POSIX exit codes"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [],
+          "status": "implemented",
+          "steps": []
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "CLI-JSON",
+      "id_explicit": true,
+      "qualname": "TestClaimCLIJSONAndEnvOverrides",
+      "section": null,
+      "source": {
+        "path": "claim_cli_test.go"
+      },
+      "status": "implemented",
+      "summary": "Supports --json output across commands and picks up SUPAGENTS_CONFIG and SUPAGENTS_SOURCE_DIR.",
+      "tags": [
+        "cli",
+        "env",
+        "json"
+      ],
+      "title": "Commands emit schema-stable JSON envelopes and honor SUPAGENTS_* env vars"
+    }
+  ],
+  "counts": {
+    "broken": 0,
+    "implemented": 2,
+    "skipped": 0,
+    "todo": 0,
+    "total": 2
+  },
+  "description": "Help, version, exit codes, JSON envelopes, environment overrides, and color controls.",
+  "schema_version": 1,
+  "slug": "cli",
+  "title": "CLI Contract"
+}
