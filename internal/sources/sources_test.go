@@ -149,3 +149,25 @@ func TestCollectSymlinkedWorkspacePartials(t *testing.T) {
 		t.Fatalf("unexpected merged body: %q", list[0].Body)
 	}
 }
+
+func TestCollectNonMappingTargetUsesYAMLTypeNames(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	writeFile(t, dir, "bad.md", "---\nname: bad\nAGY: [a]\nCLAUDE: text\nCODEX: 42\nOPENCODE: true\n---\nBody.\n")
+
+	list, _, errs := sources.Collect(dir, dir, true, testTargets, true)
+	if len(errs) > 0 || len(list) != 1 {
+		t.Fatalf("Collect got (list=%d, errs=%+v)", len(list), errs)
+	}
+	joined := strings.Join(list[0].Warnings, "\n")
+	for _, want := range []string{"(got sequence)", "(got string)", "(got int)", "(got bool)"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("warnings missing %q:\n%s", want, joined)
+		}
+	}
+	for _, py := range []string{"(got list)", "(got str)", "(got dict)", "(got NoneType)"} {
+		if strings.Contains(joined, py) {
+			t.Errorf("warnings still contain Python type name %q:\n%s", py, joined)
+		}
+	}
+}

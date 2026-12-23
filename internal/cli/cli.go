@@ -29,7 +29,8 @@ var (
 	// ErrSIGINT signals exit code 130 when interrupted by os.Interrupt.
 	ErrSIGINT = errors.New("interrupted by SIGINT")
 	// ErrSIGTERM signals exit code 143 when terminated by SIGTERM.
-	ErrSIGTERM = errors.New("terminated by SIGTERM")
+	ErrSIGTERM        = errors.New("terminated by SIGTERM")
+	errVersionPrinted = errors.New("version printed")
 )
 
 type operationalError struct{ msg string }
@@ -71,12 +72,14 @@ func signalExitCode(ctx context.Context) (int, bool) {
 // returning a POSIX exit code (0 ok, 1 error/drift, 2 usage, 130 SIGINT, 143 SIGTERM).
 func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, version string) int {
 	var unknownCmd string
-	noColorHint := slices.Contains(args, "--no-color")
 
 	root := newRootCommand(stdin, stdout, stderr, version, &unknownCmd)
 	err := root.Run(ctx, args)
 	if code, ok := signalExitCode(ctx); ok {
 		return code
+	}
+	if errors.Is(err, errVersionPrinted) {
+		return exitOK
 	}
 	if err == nil && unknownCmd != "" {
 		err = cli.Exit(fmt.Errorf("unknown command: %s", unknownCmd), exitUsage)
@@ -91,11 +94,12 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 		return code
 	}
+	noColor := root.Bool("no-color")
 	if opErr, ok := errors.AsType[operationalError](err); ok {
-		writeErr(stderr, fmt.Sprintf("%s: %s", style("ERROR", "red", stderr, noColorHint), ttyText(stderr, opErr.msg)))
+		writeErr(stderr, fmt.Sprintf("%s: %s", style("ERROR", "red", stderr, noColor), ttyText(stderr, opErr.msg)))
 		return exitFail
 	}
-	writeErr(stderr, fmt.Sprintf("%s: %s", style("ERROR", "red", stderr, noColorHint), ttyText(stderr, err.Error())))
+	writeErr(stderr, fmt.Sprintf("%s: %s", style("ERROR", "red", stderr, noColor), ttyText(stderr, err.Error())))
 	return exitFail
 }
 
@@ -136,10 +140,6 @@ func sharedFlags() []cli.Flag {
 			Name:  "json",
 			Usage: "Emit one machine-readable JSON object on stdout.",
 		},
-		&cli.BoolFlag{
-			Name:  "no-color",
-			Usage: "Disable ANSI color output.",
-		},
 	}
 }
 
@@ -179,15 +179,24 @@ func newRootCommand(stdin io.Reader, stdout, stderr io.Writer, version string, u
 				Usage: "Disable ANSI color output.",
 			},
 		},
+		Before: func(ctx context.Context, c *cli.Command) (context.Context, error) {
+			if c.Bool("version") {
+				if c.Args().Len() > 0 {
+					return ctx, cli.Exit(fmt.Errorf("unexpected argument with --version: %s", c.Args().First()), exitUsage)
+				}
+				if err := writeOut(stdout, "supagents "+version+"\n"); err != nil {
+					return ctx, err
+				}
+				return ctx, errVersionPrinted
+			}
+			return ctx, nil
+		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			if unknownCmd != nil && *unknownCmd != "" {
 				return cli.Exit(fmt.Errorf("unknown command: %s", *unknownCmd), exitUsage)
-			}
-			if c.Bool("version") {
-				return writeOut(stdout, "supagents "+version+"\n")
 			}
 			if c.Args().Len() > 0 {
 				return cli.Exit(fmt.Errorf("unknown command: %s", c.Args().First()), exitUsage)
@@ -305,7 +314,7 @@ func prepare(c *cli.Command, stdin io.Reader, stdout, stderr io.Writer) (*runCon
 	if err != nil {
 		return nil, operationalError{msg: fmt.Sprintf("cannot resolve source directory: %v", err)}
 	}
-	noColor := c.Bool("no-color") || (c.Root() != nil && c.Root().Bool("no-color"))
+	noColor := c.Bool("no-color")
 	ctx := &runContext{
 		config:             cfg,
 		scope:              scope,

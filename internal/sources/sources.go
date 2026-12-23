@@ -126,13 +126,13 @@ func parseTargetBlock(name string, value *yaml.Node, src *Source) *TargetBlock {
 func nodeKindName(n *yaml.Node) string {
 	switch n.Kind {
 	case yaml.SequenceNode:
-		return "list"
+		return "sequence"
 	case yaml.MappingNode:
-		return "dict"
+		return "mapping"
 	case yaml.ScalarNode:
 		switch n.Tag {
 		case "!!str":
-			return "str"
+			return "string"
 		case "!!bool":
 			return "bool"
 		case "!!int":
@@ -140,7 +140,7 @@ func nodeKindName(n *yaml.Node) string {
 		case "!!float":
 			return "float"
 		case "!!null":
-			return "NoneType"
+			return "null"
 		default:
 			return strings.TrimPrefix(n.Tag, "!!")
 		}

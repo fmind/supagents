@@ -41,6 +41,25 @@ func TestDefaultTargets(t *testing.T) {
 	}
 }
 
+func TestConfigTargetsReturnsDefensiveClone(t *testing.T) {
+	t.Parallel()
+	cfg := supagents.DefaultConfig()
+	all := cfg.Targets()
+	if len(all) != 13 {
+		t.Fatalf("len(Targets()) = %d, want 13", len(all))
+	}
+	all["CLAUDE"] = supagents.TargetConfig{GlobalPath: "/mutated", ProjectPath: ".mutated"}
+	delete(all, "CODEX")
+
+	claude, ok := cfg.Target("CLAUDE")
+	if !ok || claude.GlobalPath != "~/.claude/agents" {
+		t.Fatalf("Config mutated through Targets() map: %+v", claude)
+	}
+	if _, ok := cfg.Target("CODEX"); !ok {
+		t.Fatal("deleting from Targets() map removed CODEX from Config")
+	}
+}
+
 func TestLoadConfigOverridesAndValidation(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

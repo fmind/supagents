@@ -3,8 +3,7 @@
   // Docs: https://dprint.dev/config/
   "lineWidth": 120,
   "excludes": [
-    "claims/",
-    "testdata/**"
+    "claims/"
   ],
   "markdown": {
     "textWrap": "never"

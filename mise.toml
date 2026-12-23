@@ -68,7 +68,7 @@ run = [
 ]
 
 [tasks.claims]
-description = "Regenerate dogfood living specifications under claims/"
+description = "Regenerate living specifications under claims/"
 env.TZ = "UTC"
 run = "go tool go-claims generate -race ./..."
 

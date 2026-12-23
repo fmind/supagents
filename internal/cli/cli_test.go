@@ -328,6 +328,7 @@ func TestColorEnvControls(t *testing.T) {
 		{"CLICOLOR_FORCE enables", map[string]string{"NO_COLOR": "", "FORCE_COLOR": "", "CLICOLOR_FORCE": "1"}, []string{"list", "--project"}, true},
 		{"TERM=dumb disables", map[string]string{"NO_COLOR": "", "FORCE_COLOR": "", "CLICOLOR_FORCE": "", "TERM": "dumb"}, []string{"list", "--project"}, false},
 		{"--no-color overrides FORCE_COLOR", map[string]string{"NO_COLOR": "", "FORCE_COLOR": "1"}, []string{"list", "--project", "--no-color"}, false},
+		{"--no-color before subcommand overrides FORCE_COLOR", map[string]string{"NO_COLOR": "", "FORCE_COLOR": "1"}, []string{"--no-color", "list", "--project"}, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -344,5 +345,60 @@ func TestColorEnvControls(t *testing.T) {
 				t.Fatalf("%s hasANSI=%v, want %v (out=%q)", tc.name, hasANSI, tc.wantColor, out.String())
 			}
 		})
+	}
+}
+
+func TestVersionWithSubcommandRejectsWithoutMutation(t *testing.T) { //nolint:paralleltest // runInDir calls t.Chdir
+	dir := t.TempDir()
+	srcDir := filepath.Join(dir, ".agents", "supagents")
+	if err := os.MkdirAll(srcDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "agent.md"), []byte("---\nname: agent\ndescription: d\nCLAUDE: {}\n---\nBody.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, args := range [][]string{
+		{"--version", "build", "--project"},
+		{"--version", "init", "other", "--project"},
+		{"--version", "extra"},
+	} {
+		code, out, errOut := runInDir(t, dir, args...)
+		if code != 2 || out != "" || !strings.HasPrefix(errOut, "supagents: ") {
+			t.Fatalf("%v got (code=%d, out=%q, err=%q), want exit 2 with empty stdout", args, code, out, errOut)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".claude", "agents", "agent.md")); !os.IsNotExist(err) {
+		t.Fatalf("--version build mutated disk: stat err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(srcDir, "other.md")); !os.IsNotExist(err) {
+		t.Fatalf("--version init mutated disk: stat err=%v", err)
+	}
+}
+
+func TestNoColorGlobalOptionAndErrorPath(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("FORCE_COLOR", "1")
+
+	code, helpOut, errOut := runInDir(t, dir, "build", "--help")
+	if code != 0 || errOut != "" {
+		t.Fatalf("build --help got (%d, %q, %q)", code, helpOut, errOut)
+	}
+	_, globalSection, hasGlobal := strings.Cut(helpOut, "GLOBAL OPTIONS:")
+	if !hasGlobal || !strings.Contains(globalSection, "--no-color") {
+		t.Fatalf("expected --no-color under GLOBAL OPTIONS in build --help:\n%s", helpOut)
+	}
+
+	missingCfg := filepath.Join(dir, "missing.yaml")
+	code, _, errNoColor := runInDir(t, dir, "list", "--project", "--no-color", "--config", missingCfg)
+	if code != 1 || strings.Contains(errNoColor, "\x1b[") {
+		t.Fatalf("operational error with --no-color got (code=%d, err=%q), want code 1 without ANSI", code, errNoColor)
+	}
+
+	code, _, errAsValue := runInDir(t, dir, "list", "--project", "--source-dir", "--no-color", "--config", missingCfg)
+	if code != 1 || !strings.Contains(errAsValue, "\x1b[") {
+		t.Fatalf("operational error with --no-color as flag value got (code=%d, err=%q), want code 1 with ANSI under FORCE_COLOR=1", code, errAsValue)
 	}
 }

@@ -5,4 +5,4 @@
   entry: supagents build --project --strict
   language: golang
   pass_filenames: false
-  files: ^\.agents/supagents/_?[a-z0-9][a-z0-9_-]*\.md$
+  files: ^\.agents/supagents/[^/]+\.md$

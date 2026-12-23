@@ -39,7 +39,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Install toolchain
-        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           min_version: "2026.12.12"
           minimum_release_age: 2d
@@ -62,44 +62,30 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: gh release edit "$TAG" --draft=false --verify-tag
-      - name: Publish Homebrew cask
+      - name: Publish Homebrew cask and Scoop manifest
         if: ${{ !contains(github.ref_name, '-') }}
         env:
-          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          SCOOP_BUCKET_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          repo="fmind/homebrew-tap"
-          path="Casks/supagents.rb"
-          file="dist/homebrew/${path}"
-          args=(-X PUT -f "message=chore(supagents): update to ${TAG}" -f "content=$(base64 -w 0 "$file")")
-          if sha="$(gh api "repos/${repo}/contents/${path}" --jq '.sha' 2>/dev/null)"; then
-            if [ "$sha" = "$(git hash-object "$file")" ]; then
-              echo "${repo}:${path} already up to date"
-              exit 0
+          publish_manifest() {
+            local repo="$1" path="$2" file="$3" token="$4"
+            local content sha
+            content="$(base64 -w 0 "$file")"
+            local args=(-X PUT -f "message=chore(supagents): update to ${TAG}" -f "content=${content}")
+            if sha="$(GH_TOKEN="$token" gh api "repos/${repo}/contents/${path}" --jq '.sha' 2>/dev/null)"; then
+              if [ "$sha" = "$(git hash-object "$file")" ]; then
+                echo "${repo}:${path} already up to date"
+                return 0
+              fi
+              args+=(-f "sha=${sha}")
             fi
-            args+=(-f "sha=${sha}")
-          fi
-          gh api "repos/${repo}/contents/${path}" "${args[@]}" --jq '.commit.sha'
-      - name: Publish Scoop manifest
-        if: ${{ !contains(github.ref_name, '-') }}
-        env:
-          GH_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          repo="fmind/scoop-bucket"
-          path="bucket/supagents.json"
-          file="dist/scoop/${path}"
-          args=(-X PUT -f "message=chore(supagents): update to ${TAG}" -f "content=$(base64 -w 0 "$file")")
-          if sha="$(gh api "repos/${repo}/contents/${path}" --jq '.sha' 2>/dev/null)"; then
-            if [ "$sha" = "$(git hash-object "$file")" ]; then
-              echo "${repo}:${path} already up to date"
-              exit 0
-            fi
-            args+=(-f "sha=${sha}")
-          fi
-          gh api "repos/${repo}/contents/${path}" "${args[@]}" --jq '.commit.sha'
+            GH_TOKEN="$token" gh api "repos/${repo}/contents/${path}" "${args[@]}" --jq '.commit.sha'
+          }
+          publish_manifest "fmind/homebrew-tap" "Casks/supagents.rb" "dist/homebrew/Casks/supagents.rb" "$HOMEBREW_TAP_TOKEN"
+          publish_manifest "fmind/scoop-bucket" "bucket/supagents.json" "dist/scoop/bucket/supagents.json" "$SCOOP_BUCKET_TOKEN"
       - name: Warm Go module proxy
         env:
           GOPROXY: https://proxy.golang.org
