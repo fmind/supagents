@@ -218,7 +218,7 @@ To run strict builds automatically before commits, add this hook to `.pre-commit
 ```yaml
 repos:
   - repo: https://github.com/fmind/supagents
-    rev: v3.0.1
+    rev: v3.0.2
     hooks:
       - id: supagents-build
 ```
