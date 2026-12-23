@@ -146,6 +146,55 @@ func TestSymlinkFIFOAndProtectedOutputRefused(t *testing.T) {
 	}
 }
 
+func TestOutputDirectiveAndDanglingSymlinkBoundaries(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX symlinks")
+	}
+
+	// Escaping OUTPUT rejected with and without AllowCustomOutput.
+	base := t.TempDir()
+	cwd := filepath.Join(base, "repo")
+	writeSrc(t, filepath.Join(cwd, ".agents", "supagents"), "agent.md", "---\nCLAUDE:\n  OUTPUT: ../../../outside.md\n---\nBody.\n")
+	for _, allow := range []bool{false, true} {
+		res := supagents.Build(supagents.Options{Scope: supagents.ScopeProject, CWD: cwd, AllowCustomOutput: allow})
+		if res.ErrorCount() == 0 || len(res.Written) != 0 {
+			t.Fatalf("escaping OUTPUT (allow=%v) must fail without writes: %+v", allow, res)
+		}
+	}
+
+	// In-scope custom OUTPUT requires AllowCustomOutput.
+	cwdCustom := t.TempDir()
+	writeSrc(t, filepath.Join(cwdCustom, ".agents", "supagents"), "agent.md", "---\nCLAUDE:\n  OUTPUT: ../../custom/agent.md\n---\nBody.\n")
+	denied := supagents.Build(supagents.Options{Scope: supagents.ScopeProject, CWD: cwdCustom, AllowCustomOutput: false})
+	if denied.ErrorCount() == 0 || len(denied.Written) != 0 {
+		t.Fatalf("in-scope custom OUTPUT without AllowCustomOutput must fail: %+v", denied)
+	}
+	allowed := supagents.Build(supagents.Options{Scope: supagents.ScopeProject, CWD: cwdCustom, AllowCustomOutput: true})
+	if len(allowed.FatalErrors) > 0 || allowed.ErrorCount() > 0 || len(allowed.Written) != 1 {
+		t.Fatalf("in-scope custom OUTPUT with AllowCustomOutput must succeed: %+v", allowed)
+	}
+
+	// Dangling symlink output dir escaping scope fails closed before sibling writes (AGY).
+	baseDangling := t.TempDir()
+	repo := filepath.Join(baseDangling, "repo")
+	outsideMissing := filepath.Join(baseDangling, "outside", "missing")
+	writeSrc(t, filepath.Join(repo, ".agents", "supagents"), "agent.md", "---\nAGY: {}\nCLAUDE: {}\n---\nBody.\n")
+	if err := os.MkdirAll(filepath.Join(repo, ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideMissing, filepath.Join(repo, ".claude", "agents")); err != nil {
+		t.Fatal(err)
+	}
+	danglingRes := supagents.Build(supagents.Options{Scope: supagents.ScopeProject, CWD: repo})
+	if danglingRes.ErrorCount() == 0 && len(danglingRes.FatalErrors) == 0 {
+		t.Fatalf("dangling symlink output dir must fail closed: %+v", danglingRes)
+	}
+	if len(danglingRes.Written) != 0 {
+		t.Fatalf("dangling symlink output dir must not write sibling targets: %+v", danglingRes.Written)
+	}
+}
+
 func TestInitSourceDefaultsAndSymlinkRefusal(t *testing.T) {
 	t.Parallel()
 	cwd := t.TempDir()

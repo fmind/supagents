@@ -107,3 +107,38 @@ func TestCollectSlotAmplificationRejected(t *testing.T) {
 		t.Fatalf("expected single {{BODY}} error, got %+v", errs)
 	}
 }
+
+func TestCollectDuplicateTargetKeyRejected(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	writeFile(t, dir, "dup.md", "---\nname: dup\nCLAUDE:\n  model: x\nCLAUDE: false\n---\nBody.\n")
+	_, _, errs := sources.Collect(dir, dir, true, testTargets, true)
+	if len(errs) == 0 || !strings.Contains(errs[0].Message, "duplicate") {
+		t.Fatalf("expected duplicate key error, got %+v", errs)
+	}
+}
+
+func TestCollectSymlinkedWorkspacePartials(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	realRoot := filepath.Join(base, "real")
+	srcDir := filepath.Join(realRoot, ".agents", "supagents")
+	writeFile(t, srcDir, "_base.md", "---\nCLAUDE:\n  model: inherit\n---\n{{BODY}}\n\n## End\n")
+	writeFile(t, srcDir, "leaf.md", "---\nextends: _base\nname: leaf\n---\nMain.\n")
+
+	linkRoot := filepath.Join(base, "link")
+	if err := os.Symlink(realRoot, linkRoot); err != nil {
+		t.Fatal(err)
+	}
+	linkSrc := filepath.Join(linkRoot, ".agents", "supagents")
+	list, partials, errs := sources.Collect(linkRoot, linkSrc, false, testTargets, true)
+	if len(errs) > 0 {
+		t.Fatalf("unexpected errors under symlinked workspace: %+v", errs)
+	}
+	if len(partials) != 1 || len(list) != 1 {
+		t.Fatalf("got %d partials, %d sources", len(partials), len(list))
+	}
+	if !strings.Contains(list[0].Body, "Main.") || !strings.Contains(list[0].Body, "## End") {
+		t.Fatalf("unexpected merged body: %q", list[0].Body)
+	}
+}

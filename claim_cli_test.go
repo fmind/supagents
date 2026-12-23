@@ -2,6 +2,7 @@ package supagents_test
 
 import (
 	"encoding/json/v2"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -36,6 +37,13 @@ func TestClaimCLIExitCodesAndHelp(t *testing.T) {
 		if res := runCLI(c, dir, nil, "build", "--project", "--global"); res.code != 2 {
 			c.Fatalf("conflicting scope exit %d, want 2", res.code)
 		}
+		if res := runCLI(c, dir, nil, "build", "--no-such-flag"); res.code != 2 {
+			c.Fatalf("unknown flag exit %d, want 2", res.code)
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil || len(entries) != 0 {
+			c.Fatalf("side-effect-free commands mutated dir: %v (err=%v)", entries, err)
+		}
 	})
 }
 
@@ -69,9 +77,33 @@ func TestClaimCLIJSONAndEnvOverrides(t *testing.T) {
 			c.Fatalf("unexpected envelope: %+v", payload)
 		}
 		written, _ := payload["written"].([]any)
-		first, _ := written[0].(string)
-		if len(written) != 1 || !strings.Contains(first, "custom_claude") {
+		if len(written) != 1 {
 			c.Fatalf("env override ignored: %+v", written)
+		}
+		first, _ := written[0].(string)
+		if !strings.Contains(first, "custom_claude") {
+			c.Fatalf("env override ignored: %+v", written)
+		}
+
+		for _, tc := range []struct {
+			cmd  string
+			args []string
+		}{
+			{"list", []string{"list", "--project", "--json"}},
+			{"check", []string{"check", "--project", "--strict", "--json"}},
+			{"clean", []string{"clean", "--project", "--dry-run", "--json"}},
+		} {
+			r := runCLI(c, dir, env, tc.args...)
+			if r.code != 0 {
+				c.Fatalf("%s exit %d: %s", tc.cmd, r.code, r.stderr)
+			}
+			var envMap map[string]any
+			if err := json.Unmarshal([]byte(r.stdout), &envMap); err != nil {
+				c.Fatalf("%s invalid JSON: %v\n%s", tc.cmd, err, r.stdout)
+			}
+			if ok, _ := envMap["ok"].(bool); !ok || envMap["command"] != tc.cmd || envMap["scope"] != "project" {
+				c.Fatalf("%s unexpected JSON envelope: %+v", tc.cmd, envMap)
+			}
 		}
 	})
 }

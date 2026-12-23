@@ -15,6 +15,13 @@ import (
 	"github.com/fmind/supagents/v3/internal/render"
 )
 
+func rejectExtraArgs(c *cli.Command) error {
+	if c.Args().Len() > 0 {
+		return cli.Exit(fmt.Errorf("unexpected argument(s): %s", strings.Join(c.Args().Slice(), " ")), exitUsage)
+	}
+	return nil
+}
+
 func collectDiffs(ctx *runContext, summary *supagents.BuildSummary) (map[string]string, []string) {
 	diffsMap := make(map[string]string)
 	var ordered []string
@@ -26,7 +33,7 @@ func collectDiffs(ctx *runContext, summary *supagents.BuildSummary) (map[string]
 		d, err := render.OutputDiff(path, content)
 		if err != nil {
 			summary.FatalErrors = append(summary.FatalErrors, supagents.PathError{Path: path, Message: err.Error()})
-			writeErr(ctx.stderr, fmt.Sprintf("%s Could not preview %s: %v", style("ERROR", "red", ctx.stderr, ctx.noColor), path, err))
+			writeErr(ctx.stderr, fmt.Sprintf("%s Could not preview %s: %s", style("ERROR", "red", ctx.stderr, ctx.noColor), ttyText(ctx.stderr, path), ttyText(ctx.stderr, err.Error())))
 			return
 		}
 		diffsMap[path] = d
@@ -67,7 +74,7 @@ func runBuildOrCheck(goCtx context.Context, ctx *runContext, dryRun, isCheck, wa
 
 	printSourceIssues(ctx.stderr, summary.Sources, ctx.noColor)
 	for _, pe := range summary.FatalErrors {
-		writeErr(ctx.stderr, fmt.Sprintf("%s %s: %s", style("ERROR", "red", ctx.stderr, ctx.noColor), pe.Path, pe.Message))
+		writeErr(ctx.stderr, fmt.Sprintf("%s %s: %s", style("ERROR", "red", ctx.stderr, ctx.noColor), ttyText(ctx.stderr, pe.Path), ttyText(ctx.stderr, pe.Message)))
 	}
 	if len(summary.FatalErrors) > 0 && (noWrite || len(summary.Written) == 0) {
 		return cli.Exit("", exitFail)
@@ -121,6 +128,9 @@ func buildCommand(stdin io.Reader, stdout, stderr io.Writer, onUsage cli.OnUsage
 		Flags:        flags,
 		OnUsageError: onUsage,
 		Action: func(goCtx context.Context, c *cli.Command) error {
+			if err := rejectExtraArgs(c); err != nil {
+				return err
+			}
 			if c.Bool("dry-run") && c.Bool("check") {
 				return cli.Exit(errors.New("--dry-run and --check are mutually exclusive"), exitUsage)
 			}
@@ -146,6 +156,9 @@ func checkCommand(stdin io.Reader, stdout, stderr io.Writer, onUsage cli.OnUsage
 		Flags:        flags,
 		OnUsageError: onUsage,
 		Action: func(goCtx context.Context, c *cli.Command) error {
+			if err := rejectExtraArgs(c); err != nil {
+				return err
+			}
 			ctx, err := prepare(c, stdin, stdout, stderr)
 			if err != nil {
 				return err
@@ -165,7 +178,7 @@ func confirmAutoGlobalClean(goCtx context.Context, ctx *runContext, orphans []st
 		return false, nil
 	}
 	for _, p := range orphans {
-		writeErr(ctx.stderr, "  "+p)
+		writeErr(ctx.stderr, "  "+ttyText(ctx.stderr, p))
 	}
 	_, _ = fmt.Fprintf(ctx.stderr, "Remove %d global orphan(s) under auto-detected global scope? [y/N]: ", len(orphans))
 	answerCh := make(chan string, 1)
@@ -220,7 +233,7 @@ func emitCleanOutput(ctx *runContext, processed []string, dryRun, failed bool) e
 		verb, tone = "would remove", "cyan"
 	}
 	for _, item := range processed {
-		if err := writeOut(ctx.stdout, fmt.Sprintf("%s %s\n", style(verb, tone, ctx.stdout, ctx.noColor), item)); err != nil {
+		if err := writeOut(ctx.stdout, fmt.Sprintf("%s %s\n", style(verb, tone, ctx.stdout, ctx.noColor), ttyText(ctx.stdout, item))); err != nil {
 			return err
 		}
 	}
@@ -242,7 +255,7 @@ func runClean(goCtx context.Context, ctx *runContext, dryRun, yes, noInput bool)
 	if plan.HasBlockers() {
 		printSourceIssues(ctx.stderr, plan.Sources, ctx.noColor)
 		for _, pe := range plan.FatalErrors {
-			writeErr(ctx.stderr, fmt.Sprintf("%s %s: %s", style("ERROR", "red", ctx.stderr, ctx.noColor), pe.Path, pe.Message))
+			writeErr(ctx.stderr, fmt.Sprintf("%s %s: %s", style("ERROR", "red", ctx.stderr, ctx.noColor), ttyText(ctx.stderr, pe.Path), ttyText(ctx.stderr, pe.Message)))
 		}
 		writeErr(ctx.stderr, style("ERROR", "red", ctx.stderr, ctx.noColor)+": cannot clean while sources have errors or warnings. Run 'supagents check --strict' to inspect and resolve issues.")
 		return cli.Exit("", exitFail)
@@ -264,7 +277,7 @@ func runClean(goCtx context.Context, ctx *runContext, dryRun, yes, noInput bool)
 		}
 		if !dryRun {
 			if err := supagents.UnlinkOrphan(p); err != nil {
-				writeErr(ctx.stderr, fmt.Sprintf("%s %s: %v", style("ERROR", "red", ctx.stderr, ctx.noColor), p, err))
+				writeErr(ctx.stderr, fmt.Sprintf("%s %s: %s", style("ERROR", "red", ctx.stderr, ctx.noColor), ttyText(ctx.stderr, p), ttyText(ctx.stderr, err.Error())))
 				failed = true
 				break
 			}
@@ -293,6 +306,9 @@ func cleanCommand(stdin io.Reader, stdout, stderr io.Writer, onUsage cli.OnUsage
 		Flags:        flags,
 		OnUsageError: onUsage,
 		Action: func(goCtx context.Context, c *cli.Command) error {
+			if err := rejectExtraArgs(c); err != nil {
+				return err
+			}
 			ctx, err := prepare(c, stdin, stdout, stderr)
 			if err != nil {
 				return err
@@ -342,7 +358,7 @@ func initCommand(stdin io.Reader, stdout, stderr io.Writer, onUsage cli.OnUsageE
 				DryRun:    dryRun,
 			})
 			if res.Err != nil {
-				writeErr(ctx.stderr, fmt.Sprintf("%s: %v", style("ERROR", "red", ctx.stderr, ctx.noColor), res.Err))
+				writeErr(ctx.stderr, fmt.Sprintf("%s: %s", style("ERROR", "red", ctx.stderr, ctx.noColor), ttyText(ctx.stderr, res.Err.Error())))
 				return cli.Exit("", exitFail)
 			}
 			if ctx.asJSON {
@@ -370,7 +386,7 @@ func initCommand(stdin io.Reader, stdout, stderr io.Writer, onUsage cli.OnUsageE
 				if dryRun {
 					verb, tone = "would create", "cyan"
 				}
-				return writeOut(ctx.stdout, fmt.Sprintf("%s %s\n", style(verb, tone, ctx.stdout, ctx.noColor), res.Path))
+				return writeOut(ctx.stdout, fmt.Sprintf("%s %s\n", style(verb, tone, ctx.stdout, ctx.noColor), ttyText(ctx.stdout, res.Path)))
 			}
 			return nil
 		},
@@ -439,7 +455,7 @@ func runList(goCtx context.Context, ctx *runContext) error {
 		AllowCustomOutput: ctx.allowCustomOutput,
 	})
 	for _, pe := range res.FatalErrors {
-		writeErr(ctx.stderr, fmt.Sprintf("%s %s: %s", style("ERROR", "red", ctx.stderr, ctx.noColor), pe.Path, pe.Message))
+		writeErr(ctx.stderr, fmt.Sprintf("%s %s: %s", style("ERROR", "red", ctx.stderr, ctx.noColor), ttyText(ctx.stderr, pe.Path), ttyText(ctx.stderr, pe.Message)))
 	}
 	if len(res.FatalErrors) > 0 {
 		return cli.Exit("", exitFail)
@@ -469,6 +485,9 @@ func listCommand(stdin io.Reader, stdout, stderr io.Writer, onUsage cli.OnUsageE
 		Flags:        append(sharedFlags(), customOutputFlag()),
 		OnUsageError: onUsage,
 		Action: func(goCtx context.Context, c *cli.Command) error {
+			if err := rejectExtraArgs(c); err != nil {
+				return err
+			}
 			ctx, err := prepare(c, stdin, stdout, stderr)
 			if err != nil {
 				return err

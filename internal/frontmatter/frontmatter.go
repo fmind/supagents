@@ -111,6 +111,25 @@ func ValidateNode(n *yaml.Node, maxDepth int) error {
 	return validateNodeDepth(n, 0, maxDepth, &count)
 }
 
+func validateMappingKeys(n *yaml.Node) error {
+	if n.Kind != yaml.MappingNode {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(n.Content)/2)
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		k := n.Content[i]
+		if k.Kind != yaml.ScalarNode {
+			continue
+		}
+		id := k.Tag + "\x00" + k.Value
+		if _, dup := seen[id]; dup {
+			return fmt.Errorf("duplicate YAML mapping key %q", k.Value)
+		}
+		seen[id] = struct{}{}
+	}
+	return nil
+}
+
 func validateNodeDepth(n *yaml.Node, depth, maxDepth int, count *int) error {
 	if n == nil {
 		return nil
@@ -124,6 +143,9 @@ func validateNodeDepth(n *yaml.Node, depth, maxDepth int, count *int) error {
 	}
 	if n.Kind == yaml.AliasNode {
 		return errors.New("YAML aliases are not supported")
+	}
+	if err := validateMappingKeys(n); err != nil {
+		return err
 	}
 	for _, child := range n.Content {
 		if err := validateNodeDepth(child, depth+1, maxDepth, count); err != nil {

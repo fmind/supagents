@@ -195,3 +195,70 @@ func TestSanitizeDiffForTTY(t *testing.T) {
 		t.Fatalf("SanitizeDiffForTTY = %q, want %q", got, want)
 	}
 }
+
+func TestUnexpectedPositionalArgsRejected(t *testing.T) { //nolint:paralleltest // runInDir calls t.Chdir
+	dir := t.TempDir()
+	cases := [][]string{
+		{"build", "extra", "--project"},
+		{"check", "extra", "--project"},
+		{"clean", "dry-run", "--project"},
+		{"list", "extra", "--project"},
+	}
+	for _, args := range cases {
+		code, _, errOut := runInDir(t, dir, args...)
+		if code != 2 || !strings.Contains(errOut, "unexpected argument") {
+			t.Fatalf("%v got code=%d err=%q, want code=2 and 'unexpected argument'", args, code, errOut)
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("dir mutated after rejected args: %v (err=%v)", entries, err)
+	}
+}
+
+func TestSanitizeTTYText(t *testing.T) {
+	t.Parallel()
+	in := "café \x1b[31m\r\n\t\x07\x7f\u0085\u2028\u2029"
+	got := cli.SanitizeTTYText(in)
+	want := `café \x1b[31m\u000D\u000A\u0009\u0007\u007F\u0085\u2028\u2029`
+	if got != want {
+		t.Fatalf("SanitizeTTYText = %q, want %q", got, want)
+	}
+	if plain := cli.SanitizeTTYText("plain-agent_01.md"); plain != "plain-agent_01.md" {
+		t.Fatalf("SanitizeTTYText altered plain text: %q", plain)
+	}
+}
+
+func TestColorEnvControls(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+
+	cases := []struct {
+		name      string
+		env       map[string]string
+		args      []string
+		wantColor bool
+	}{
+		{"NO_COLOR disables", map[string]string{"NO_COLOR": "1", "FORCE_COLOR": "1"}, []string{"list", "--project"}, false},
+		{"FORCE_COLOR enables", map[string]string{"NO_COLOR": "", "FORCE_COLOR": "1"}, []string{"list", "--project"}, true},
+		{"CLICOLOR_FORCE enables", map[string]string{"NO_COLOR": "", "FORCE_COLOR": "", "CLICOLOR_FORCE": "1"}, []string{"list", "--project"}, true},
+		{"TERM=dumb disables", map[string]string{"NO_COLOR": "", "FORCE_COLOR": "", "CLICOLOR_FORCE": "", "TERM": "dumb"}, []string{"list", "--project"}, false},
+		{"--no-color overrides FORCE_COLOR", map[string]string{"NO_COLOR": "", "FORCE_COLOR": "1"}, []string{"list", "--project", "--no-color"}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			var out, errBuf bytes.Buffer
+			code := cli.Run(t.Context(), append([]string{"supagents"}, tc.args...), strings.NewReader(""), &out, &errBuf, "3.0.0")
+			if code != 0 {
+				t.Fatalf("%s exited %d: %s", tc.name, code, errBuf.String())
+			}
+			hasANSI := strings.Contains(out.String(), "\x1b[")
+			if hasANSI != tc.wantColor {
+				t.Fatalf("%s hasANSI=%v, want %v (out=%q)", tc.name, hasANSI, tc.wantColor, out.String())
+			}
+		})
+	}
+}

@@ -74,6 +74,9 @@ func validateTargetPath(value, fieldName string) error {
 	if strings.TrimSpace(value) == "" || strings.ContainsRune(value, 0) {
 		return fmt.Errorf("%s must be a non-empty path without NUL characters", fieldName)
 	}
+	if fsutil.HasControlChars(value) {
+		return fmt.Errorf("%s must not contain control characters", fieldName)
+	}
 	return nil
 }
 
@@ -359,7 +362,7 @@ func mergeConfigNode(root *yaml.Node) (*Config, error) {
 		k := root.Content[i]
 		v := root.Content[i+1]
 		if k.Kind != yaml.ScalarNode || k.Tag != "!!str" || k.Value != "targets" {
-			return nil, &ConfigError{Message: "invalid config: unknown top-level key(s): " + k.Value}
+			return nil, &ConfigError{Message: fmt.Sprintf("invalid config: unknown top-level key(s): %q", k.Value)}
 		}
 		targetsNode = v
 	}
@@ -405,10 +408,10 @@ func applyTargetFields(base TargetConfig, node *yaml.Node) (TargetConfig, bool, 
 		k := node.Content[i]
 		v := node.Content[i+1]
 		if k.Kind != yaml.ScalarNode || k.Tag != "!!str" {
-			return tc, false, fmt.Errorf("unknown target field(s): %s", k.Value)
+			return tc, false, fmt.Errorf("unknown target field(s): %q", k.Value)
 		}
 		if v.Kind != yaml.ScalarNode || v.Tag != "!!str" {
-			return tc, false, fmt.Errorf("%s must be a string", k.Value)
+			return tc, false, fmt.Errorf("%q must be a string", k.Value)
 		}
 		isProject, err := setTargetField(&tc, k.Value, v.Value)
 		if err != nil {
@@ -457,7 +460,7 @@ func setTargetField(tc *TargetConfig, key, val string) (bool, error) {
 		tc.BodyKey = val
 		return false, nil
 	default:
-		return false, fmt.Errorf("unknown target field(s): %s", key)
+		return false, fmt.Errorf("unknown target field(s): %q", key)
 	}
 }
 
@@ -475,16 +478,22 @@ func hasUppercaseForm(s string) bool {
 func DetectScope(cwd string) Scope {
 	proj := filepath.Join(cwd, ProjectSourcePath)
 	parent := filepath.Dir(proj)
-	if linfo, err := os.Lstat(parent); err == nil {
-		if linfo.Mode()&os.ModeSymlink != 0 {
-			if _, statErr := os.Stat(parent); statErr != nil {
-				return ScopeProject
-			}
-		} else if !linfo.IsDir() {
+	linfo, err := os.Lstat(parent)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
 			return ScopeProject
 		}
+		return ScopeGlobal
 	}
-	if _, err := os.Lstat(proj); err == nil {
+	if linfo.Mode()&os.ModeSymlink != 0 {
+		statInfo, statErr := os.Stat(parent)
+		if statErr != nil || !statInfo.IsDir() {
+			return ScopeProject
+		}
+	} else if !linfo.IsDir() {
+		return ScopeProject
+	}
+	if _, err := os.Lstat(proj); err == nil || !errors.Is(err, os.ErrNotExist) {
 		return ScopeProject
 	}
 	return ScopeGlobal

@@ -89,6 +89,8 @@ func TestLoadConfigOverridesAndValidation(t *testing.T) {
 		{"dot_suffix", "targets:\n  CLAUDE:\n    filename_suffix: \".\"\n", "filename_suffix"},
 		{"dotdot_suffix", "targets:\n  CLAUDE:\n    filename_suffix: \"..\"\n", "filename_suffix"},
 		{"empty_format", "targets:\n  CODEX:\n    format: \"\"\n", "format"},
+		{"duplicate_top_targets", "targets:\n  CLAUDE:\n    project_path: .a\ntargets:\n  CODEX:\n    project_path: .b\n", "duplicate"},
+		{"control_chars_path", "targets:\n  CLAUDE:\n    project_path: \".a\\x1b[31m\"\n", "control"},
 	}
 	for _, tc := range badCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -144,6 +146,34 @@ func TestDetectScope(t *testing.T) {
 	}
 	if got := supagents.DetectScope(dir); got != supagents.ScopeProject {
 		t.Fatalf("broken symlink scope = %q, want project", got)
+	}
+}
+
+func TestDetectScopeFailClosed(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	regularFile := filepath.Join(dir, "not-a-dir")
+	if err := os.WriteFile(regularFile, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(regularFile, filepath.Join(dir, ".agents")); err != nil {
+		t.Fatal(err)
+	}
+	if got := supagents.DetectScope(dir); got != supagents.ScopeProject {
+		t.Fatalf("symlink to regular file .agents scope = %q, want project", got)
+	}
+
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses directory mode 0o000 permissions")
+	}
+	unreadable := t.TempDir()
+	agentsDir := filepath.Join(unreadable, ".agents")
+	if err := os.Mkdir(agentsDir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(agentsDir, 0o700) })
+	if got := supagents.DetectScope(unreadable); got != supagents.ScopeProject {
+		t.Fatalf("unreadable .agents scope = %q, want project", got)
 	}
 }
 

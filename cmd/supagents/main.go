@@ -13,16 +13,19 @@ import (
 	"github.com/fmind/supagents/v3/internal/cli"
 )
 
-var version = "3.0.0"
+const fallbackVersion = "3.0.0"
+
+// version is overridden at release build time via -X main.version={{.Version}}.
+var version string
 
 func effectiveVersion() string {
-	if version != "" && version != "3.0.0" {
+	if version != "" {
 		return strings.TrimPrefix(version, "v")
 	}
 	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
 		return strings.TrimPrefix(info.Main.Version, "v")
 	}
-	return strings.TrimPrefix(version, "v")
+	return fallbackVersion
 }
 
 func signalContext() (context.Context, func()) {

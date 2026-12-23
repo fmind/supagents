@@ -164,7 +164,7 @@ supagents check --strict --project --source-dir dot_agents/supagents --config su
 | ------------------ | ------------------------------------------------------------------- | --------------------------------------------------------------------- |
 | `init NAME`        | Scaffold a new source file with target boilerplate                  | `-n`/`--dry-run`, `-f`/`--force`                                      |
 | `build`            | Compile sources to target outputs                                   | `-n`/`--dry-run`, `--diff`, `--check`, `--strict`, `-v`/`--verbose`   |
-| `check`            | Verify generated outputs match sources without writing              | `--strict`, `-v`/`--verbose`, `--allow-custom-output`                 |
+| `check`            | Verify generated outputs match sources without writing              | `--diff`, `--strict`, `-v`/`--verbose`, `--allow-custom-output`       |
 | `list`             | Show source-to-output mappings as a table or JSON                   | `--json`, `--allow-custom-output`                                     |
 | `clean`            | Remove obsolete generated files bearing ownership markers           | `-n`/`--dry-run`, `-y`/`--yes`, `--no-input`, `--allow-custom-output` |
 | `completion SHELL` | Print shell completion scripts for `bash`, `zsh`, `fish`, or `pwsh` | `-h`/`--help`                                                         |

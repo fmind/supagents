@@ -173,12 +173,14 @@ func populateSourceFields(src *Source, fm *yaml.Node, knownTargets map[string]bo
 			continue
 		}
 		if vNode.Kind == yaml.ScalarNode && vNode.Tag == "!!bool" && strings.EqualFold(vNode.Value, "false") {
+			delete(src.Targets, key)
 			src.DisabledTargets[key] = true
 			continue
 		}
 		if block := parseTargetBlock(key, vNode, src); block != nil {
 			src.Targets[key] = block
 		} else {
+			delete(src.Targets, key)
 			src.DisabledTargets[key] = true
 		}
 	}
@@ -210,7 +212,15 @@ func readSourceContent(path, kind string, partial bool, allowedRoot string) (str
 		return "", &frontmatter.ParseError{Message: fmt.Sprintf("%s resolves outside allowed root: %s", kind, filepath.Base(path))}
 	}
 	if partial {
-		return fsutil.ReadRegularUTF8InScope(allowedRoot, path, false)
+		resolvedDir, derr := fsutil.ResolvePath(filepath.Dir(path))
+		if derr != nil {
+			return "", derr
+		}
+		targetPath := filepath.Join(resolvedDir, filepath.Base(path))
+		if !fsutil.IsWithin(targetPath, allowedRoot) {
+			return "", &frontmatter.ParseError{Message: fmt.Sprintf("%s resolves outside allowed root: %s", kind, filepath.Base(path))}
+		}
+		return fsutil.ReadRegularUTF8InScope(allowedRoot, targetPath, false)
 	}
 	// Open the resolved in-scope target with O_NOFOLLOW inside os.Root so
 	// legitimate in-scope absolute symlinks work while FIFOs and races fail closed.
@@ -413,7 +423,7 @@ func getRawSource(path, root string, knownTargets map[string]bool, cache map[str
 	if cached, ok := cache[resolved]; ok {
 		return cached, nil
 	}
-	parsed, err := parseSingle(path, root, knownTargets, true, "")
+	parsed, err := parseSingle(path, root, knownTargets, true, allowedRoot)
 	if err != nil {
 		return cachedRaw{}, err
 	}
@@ -429,6 +439,7 @@ func visitPartial(
 	visiting []string,
 	seen map[string]bool,
 	ordered *[]*Source,
+	allowedRoot string,
 ) error {
 	if failedPartials[partialPath] {
 		return &frontmatter.InheritedPartialError{Message: "inherited partial failed: " + filepath.Base(partialPath)}
@@ -443,7 +454,7 @@ func visitPartial(
 			return &frontmatter.ParseError{Message: "extended partial does not exist: " + filepath.Base(partialPath)}
 		}
 	}
-	raw, err := getRawSource(partialPath, root, knownTargets, cache, true, "")
+	raw, err := getRawSource(partialPath, root, knownTargets, cache, true, allowedRoot)
 	if err != nil {
 		return err
 	}
@@ -464,7 +475,7 @@ func visitPartial(
 	}
 	nextVisiting := append(slices.Clone(visiting), resolved)
 	for _, ref := range raw.extends {
-		if err := visitPartial(filepath.Join(root, ref), root, knownTargets, cache, failedPartials, nextVisiting, seen, ordered); err != nil {
+		if err := visitPartial(filepath.Join(root, ref), root, knownTargets, cache, failedPartials, nextVisiting, seen, ordered, allowedRoot); err != nil {
 			return err
 		}
 	}
@@ -500,7 +511,7 @@ func ResolveInheritance(
 	seen := make(map[string]bool)
 	var ancestors []*Source
 	for _, ref := range rawLeaf.extends {
-		if err := visitPartial(filepath.Join(root, ref), root, knownTargets, rawCache, failedPartials, visiting, seen, &ancestors); err != nil {
+		if err := visitPartial(filepath.Join(root, ref), root, knownTargets, rawCache, failedPartials, visiting, seen, &ancestors, allowedRoot); err != nil {
 			return nil, err
 		}
 	}
@@ -519,11 +530,6 @@ func ResolveInheritance(
 		return nil, &frontmatter.ParseError{Message: "body must contain non-whitespace content"}
 	}
 	return merged, nil
-}
-
-// Parse reads and parses a concrete source file into a Source value.
-func Parse(path, root string, knownTargets map[string]bool) (*Source, error) {
-	return ResolveInheritance(path, root, knownTargets, false, nil, nil, "")
 }
 
 func resolveCollectRoot(scopeDir, srcRoot string, explicitSourceDir, requireExists bool) (root, allowedRoot string, errs []PathError) {
@@ -592,6 +598,7 @@ func validatePartialPostorder(
 	validated map[string]bool,
 	fatalErrors *[]PathError,
 	stack []string,
+	allowedRoot string,
 ) {
 	if failed[ppath] || validated[ppath] {
 		return
@@ -622,14 +629,14 @@ func validatePartialPostorder(
 			return
 		}
 		if partialSet[parent] {
-			validatePartialPostorder(parent, root, knownTargets, rawCache, partialSet, failed, validated, fatalErrors, append(slices.Clone(stack), parent))
+			validatePartialPostorder(parent, root, knownTargets, rawCache, partialSet, failed, validated, fatalErrors, append(slices.Clone(stack), parent), allowedRoot)
 		}
 		if failed[parent] {
 			failed[ppath] = true
 			return
 		}
 	}
-	if _, err := ResolveInheritance(ppath, root, knownTargets, true, rawCache, failed, ""); err != nil {
+	if _, err := ResolveInheritance(ppath, root, knownTargets, true, rawCache, failed, allowedRoot); err != nil {
 		*fatalErrors = append(*fatalErrors, PathError{Path: ppath, Message: err.Error()})
 		failed[ppath] = true
 		return
@@ -637,7 +644,7 @@ func validatePartialPostorder(
 	validated[ppath] = true
 }
 
-func validatePartials(partialPaths []string, root string, knownTargets map[string]bool, fatalErrors *[]PathError) (map[string]cachedRaw, map[string]bool) {
+func validatePartials(partialPaths []string, root string, knownTargets map[string]bool, allowedRoot string, fatalErrors *[]PathError) (map[string]cachedRaw, map[string]bool) {
 	rawCache := make(map[string]cachedRaw, len(partialPaths))
 	failed := make(map[string]bool)
 	partialSet := make(map[string]bool, len(partialPaths))
@@ -654,7 +661,7 @@ func validatePartials(partialPaths []string, root string, knownTargets map[strin
 			failed[ppath] = true
 			continue
 		}
-		parsed, err := parseSingle(ppath, root, knownTargets, true, "")
+		parsed, err := parseSingle(ppath, root, knownTargets, true, allowedRoot)
 		if err != nil {
 			*fatalErrors = append(*fatalErrors, PathError{Path: ppath, Message: err.Error()})
 			failed[ppath] = true
@@ -670,7 +677,7 @@ func validatePartials(partialPaths []string, root string, knownTargets map[strin
 	}
 	validated := make(map[string]bool, len(partialPaths))
 	for _, ppath := range partialPaths {
-		validatePartialPostorder(ppath, root, knownTargets, rawCache, partialSet, failed, validated, fatalErrors, []string{ppath})
+		validatePartialPostorder(ppath, root, knownTargets, rawCache, partialSet, failed, validated, fatalErrors, []string{ppath}, allowedRoot)
 	}
 	return rawCache, failed
 }
@@ -695,7 +702,7 @@ func Collect(scopeDir, srcRoot string, explicitSourceDir bool, knownTargets map[
 		return nil, nil, []PathError{{Path: root, Message: err.Error()}}
 	}
 	var fatalErrors []PathError
-	rawCache, failedPartials := validatePartials(partialPaths, root, knownTargets, &fatalErrors)
+	rawCache, failedPartials := validatePartials(partialPaths, root, knownTargets, allowedRoot, &fatalErrors)
 	var out []*Source
 	for _, path := range paths {
 		src, err := ResolveInheritance(path, root, knownTargets, false, rawCache, failedPartials, allowedRoot)

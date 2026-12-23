@@ -87,15 +87,15 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if exitErr, ok := errors.AsType[cli.ExitCoder](err); ok {
 		code := exitErr.ExitCode()
 		if code == exitUsage && err.Error() != "" {
-			writeErr(stderr, "supagents: "+err.Error())
+			writeErr(stderr, "supagents: "+ttyText(stderr, err.Error()))
 		}
 		return code
 	}
 	if opErr, ok := errors.AsType[operationalError](err); ok {
-		writeErr(stderr, fmt.Sprintf("%s: %s", style("ERROR", "red", stderr, noColorHint), opErr.msg))
+		writeErr(stderr, fmt.Sprintf("%s: %s", style("ERROR", "red", stderr, noColorHint), ttyText(stderr, opErr.msg)))
 		return exitFail
 	}
-	writeErr(stderr, fmt.Sprintf("%s: %v", style("ERROR", "red", stderr, noColorHint), err))
+	writeErr(stderr, fmt.Sprintf("%s: %s", style("ERROR", "red", stderr, noColorHint), ttyText(stderr, err.Error())))
 	return exitFail
 }
 
@@ -326,7 +326,7 @@ func prepare(c *cli.Command, stdin io.Reader, stdout, stderr io.Writer) (*runCon
 		if explicitScope {
 			origin = "explicit"
 		}
-		writeErr(stderr, fmt.Sprintf("Scope: %s (%s); sources: %s", scope, origin, absDir))
+		writeErr(stderr, fmt.Sprintf("Scope: %s (%s); sources: %s", scope, origin, ttyText(stderr, absDir)))
 	}
 	return ctx, nil
 }

@@ -14,7 +14,7 @@ The `cd.yml` workflow gates every version tag on `ci.yml`, verifies `plugin.json
 ### 1. Bump version in lockstep
 
 - Set `version` to `X.Y.Z` in [plugin.json](../../../plugin.json).
-- Update the fallback `version` variable in [main.go](../../../cmd/supagents/main.go).
+- Update the `fallbackVersion` constant in [main.go](../../../cmd/supagents/main.go).
 
 ### 2. Qualify locally
 

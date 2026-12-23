@@ -10,7 +10,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"unicode/utf8"
@@ -104,6 +103,11 @@ func ReadRegularUTF8(path string, followSymlinks bool) (string, error) {
 }
 
 func readRegularUTF8Root(root *os.Root, rel, displayPath string, followSymlinks bool) (string, error) {
+	if !followSymlinks {
+		if info, lerr := root.Lstat(rel); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("%w: %s", ErrSymlink, displayPath)
+		}
+	}
 	flags := syscall.O_RDONLY | syscall.O_NONBLOCK
 	if !followSymlinks {
 		flags |= syscall.O_NOFOLLOW
@@ -120,7 +124,7 @@ func readRegularUTF8Root(root *os.Root, rel, displayPath string, followSymlinks 
 }
 
 // ReadRegularUTF8InScope reads path confined to scopeDir using os.OpenRoot when
-// scopeDir is non-empty and path sits lexically inside it.
+// scopeDir is non-empty, failing closed if path resolves outside scopeDir.
 func ReadRegularUTF8InScope(scopeDir, path string, followSymlinks bool) (string, error) {
 	if scopeDir == "" {
 		return ReadRegularUTF8(path, followSymlinks)
@@ -129,15 +133,16 @@ func ReadRegularUTF8InScope(scopeDir, path string, followSymlinks bool) (string,
 	if err != nil {
 		return "", err
 	}
+	absScope, err := filepath.Abs(scopeDir)
+	if err != nil {
+		return "", err
+	}
 	absPath, err := filepath.Abs(path)
 	if err != nil {
 		return "", err
 	}
-	rel, err := filepath.Rel(resolvedScope, filepath.Clean(absPath))
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		if !followSymlinks {
-			return ReadRegularUTF8(path, false)
-		}
+	rel, ok := relToScope(filepath.Clean(absPath), resolvedScope, filepath.Clean(absScope))
+	if !ok {
 		return "", fmt.Errorf("path resolves outside allowed root: %s", path)
 	}
 	root, err := os.OpenRoot(resolvedScope)
@@ -146,6 +151,18 @@ func ReadRegularUTF8InScope(scopeDir, path string, followSymlinks bool) (string,
 	}
 	defer func() { _ = root.Close() }()
 	return readRegularUTF8Root(root, rel, path, followSymlinks)
+}
+
+func relToScope(cleanAbsPath, resolvedScope, cleanAbsScope string) (string, bool) {
+	if IsWithin(cleanAbsPath, resolvedScope) {
+		rel, err := filepath.Rel(resolvedScope, cleanAbsPath)
+		return rel, err == nil
+	}
+	if IsWithin(cleanAbsPath, cleanAbsScope) {
+		rel, err := filepath.Rel(cleanAbsScope, cleanAbsPath)
+		return rel, err == nil
+	}
+	return "", false
 }
 
 // RemoveCheckedRegular verifies path is a regular UTF-8 file passing check and
@@ -168,33 +185,64 @@ func RemoveCheckedRegular(path string, check func(content string) error) error {
 	return root.Remove(base)
 }
 
-// ResolvePath resolves symlinks in path even when the leaf or trailing segments do not yet exist.
+const maxSymlinkHops = 40
+
+// ResolvePath resolves symlinks in path even when the leaf, trailing segments,
+// or symlink targets do not yet exist. Components are walked left-to-right so
+// ".." is evaluated against the physical directory after preceding symlinks.
 func ResolvePath(path string) (string, error) {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
-	}
-	abs = filepath.Clean(abs)
-	var tail []string
-	cur := abs
-	for {
-		resolved, err := filepath.EvalSymlinks(cur)
-		if err == nil {
-			for _, part := range slices.Backward(tail) {
-				resolved = filepath.Join(resolved, part)
-			}
-			return filepath.Clean(resolved), nil
-		}
-		if !errors.Is(err, os.ErrNotExist) {
+	abs := path
+	if !filepath.IsAbs(abs) {
+		wd, err := os.Getwd()
+		if err != nil {
 			return "", err
 		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return abs, nil
-		}
-		tail = append(tail, filepath.Base(cur))
-		cur = parent
+		abs = wd + string(filepath.Separator) + path
 	}
+	cur := rootPrefix(abs)
+	queue := splitAbsParts(abs)
+	hops := 0
+	for len(queue) > 0 {
+		part := queue[0]
+		queue = queue[1:]
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			cur = filepath.Dir(cur)
+			continue
+		}
+		next := filepath.Join(cur, part)
+		info, err := os.Lstat(next)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				cur = next
+				continue
+			}
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			cur = next
+			continue
+		}
+		hops++
+		if hops > maxSymlinkHops {
+			return "", fmt.Errorf("%w: %s", syscall.ELOOP, path)
+		}
+		target, err := os.Readlink(next)
+		if err != nil {
+			return "", err
+		}
+		if filepath.IsAbs(target) {
+			cur = rootPrefix(target)
+		}
+		targetParts := splitAbsParts(target)
+		nextQueue := make([]string, 0, len(targetParts)+len(queue))
+		nextQueue = append(nextQueue, targetParts...)
+		nextQueue = append(nextQueue, queue...)
+		queue = nextQueue
+	}
+	return filepath.Clean(cur), nil
 }
 
 // IsWithin reports whether path is equal to or nested beneath base after cleaning.
@@ -348,9 +396,36 @@ func checkExistingParent(cur string, info os.FileInfo) error {
 	return nil
 }
 
+func checkBeforeRename(checkExisting func(content string) error, read func() (string, error)) error {
+	if checkExisting == nil {
+		return nil
+	}
+	existing, err := read()
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	return checkExisting(existing)
+}
+
+func writeSyncClose(f *os.File, content string) error {
+	if _, err := f.WriteString(content); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
+}
+
 // AtomicWrite writes UTF-8 content to path via same-directory temp file, fsync, and rename.
 // Process umask is applied atomically by the kernel via mode 0o666 on O_CREAT.
-func AtomicWrite(path, content string, skipIfUnchanged bool) (bool, error) {
+// When checkExisting is non-nil, it is invoked on the current regular file content before rename.
+func AtomicWrite(path, content string, skipIfUnchanged bool, checkExisting func(content string) error) (bool, error) {
 	if !utf8.ValidString(content) {
 		return false, fmt.Errorf("%w: cannot write invalid UTF-8 to %s", ErrInvalidUTF8, path)
 	}
@@ -373,15 +448,12 @@ func AtomicWrite(path, content string, skipIfUnchanged bool) (bool, error) {
 			_ = os.Remove(tmpPath)
 		}
 	}()
-	if _, err := f.WriteString(content); err != nil {
-		_ = f.Close()
+	if err := writeSyncClose(f, content); err != nil {
 		return false, err
 	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return false, err
-	}
-	if err := f.Close(); err != nil {
+	if err := checkBeforeRename(checkExisting, func() (string, error) {
+		return ReadRegularUTF8(path, false)
+	}); err != nil {
 		return false, err
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
@@ -392,16 +464,20 @@ func AtomicWrite(path, content string, skipIfUnchanged bool) (bool, error) {
 }
 
 // AtomicWriteInScope writes UTF-8 content atomically pinned to scopeDir via os.OpenRoot
-// when scopeDir is non-empty and path is lexically inside it. Explicit out-of-scope
-// targets fall back to AtomicWrite.
-func AtomicWriteInScope(scopeDir, path, content string, skipIfUnchanged bool) (bool, error) {
+// when scopeDir is non-empty and path is lexically inside scopeDir (failing closed if
+// a parent symlink escapes scopeDir). Explicit out-of-scope targets fall back to AtomicWrite.
+func AtomicWriteInScope(scopeDir, path, content string, skipIfUnchanged bool, checkExisting func(content string) error) (bool, error) {
 	if !utf8.ValidString(content) {
 		return false, fmt.Errorf("%w: cannot write invalid UTF-8 to %s", ErrInvalidUTF8, path)
 	}
 	if scopeDir == "" {
-		return AtomicWrite(path, content, skipIfUnchanged)
+		return AtomicWrite(path, content, skipIfUnchanged, checkExisting)
 	}
 	resolvedScope, err := ResolvePath(scopeDir)
+	if err != nil {
+		return false, err
+	}
+	absScope, err := filepath.Abs(scopeDir)
 	if err != nil {
 		return false, err
 	}
@@ -409,17 +485,38 @@ func AtomicWriteInScope(scopeDir, path, content string, skipIfUnchanged bool) (b
 	if err != nil {
 		return false, err
 	}
-	rel, err := filepath.Rel(resolvedScope, filepath.Clean(absPath))
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return AtomicWrite(path, content, skipIfUnchanged)
+	cleanAbsPath := filepath.Clean(absPath)
+	if !IsWithin(cleanAbsPath, resolvedScope) && !IsWithin(cleanAbsPath, filepath.Clean(absScope)) {
+		return AtomicWrite(path, content, skipIfUnchanged, checkExisting)
 	}
+	rel, err := resolveScopedWriteRel(resolvedScope, cleanAbsPath, path)
+	if err != nil {
+		return false, err
+	}
+	return writeInOpenRoot(resolvedScope, rel, path, content, skipIfUnchanged, checkExisting)
+}
+
+func resolveScopedWriteRel(resolvedScope, cleanAbsPath, displayPath string) (string, error) {
+	resolvedDir, err := ResolvePath(filepath.Dir(cleanAbsPath))
+	if err != nil {
+		return "", err
+	}
+	resolvedTarget := filepath.Join(resolvedDir, filepath.Base(cleanAbsPath))
+	rel, err := filepath.Rel(resolvedScope, resolvedTarget)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("path resolves outside allowed root: %s", displayPath)
+	}
+	return rel, nil
+}
+
+func writeInOpenRoot(resolvedScope, rel, displayPath, content string, skipIfUnchanged bool, checkExisting func(content string) error) (bool, error) {
 	root, err := os.OpenRoot(resolvedScope)
 	if err != nil {
 		return false, err
 	}
 	defer func() { _ = root.Close() }()
 	if skipIfUnchanged {
-		if existing, err := readRegularUTF8Root(root, rel, path, false); err == nil && existing == content {
+		if existing, err := readRegularUTF8Root(root, rel, displayPath, false); err == nil && existing == content {
 			return false, nil
 		}
 	}
@@ -439,15 +536,12 @@ func AtomicWriteInScope(scopeDir, path, content string, skipIfUnchanged bool) (b
 			_ = root.Remove(tmpRel)
 		}
 	}()
-	if _, err := f.WriteString(content); err != nil {
-		_ = f.Close()
+	if err := writeSyncClose(f, content); err != nil {
 		return false, err
 	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return false, err
-	}
-	if err := f.Close(); err != nil {
+	if err := checkBeforeRename(checkExisting, func() (string, error) {
+		return readRegularUTF8Root(root, rel, displayPath, false)
+	}); err != nil {
 		return false, err
 	}
 	if err := root.Rename(tmpRel, rel); err != nil {

@@ -123,7 +123,7 @@ func InitSource(opts InitOptions) InitResult {
 	title := titleCaseStem(stem)
 	content := fmt.Sprintf("---\n%s---\n\n# %s\n\nYou are the specialized %s agent. TODO — describe persona and capabilities.\n", dumped, title, stem)
 	if !opts.DryRun {
-		if _, err := fsutil.AtomicWriteInScope(scopeDir, targetPath, content, true); err != nil {
+		if _, err := fsutil.AtomicWriteInScope(scopeDir, targetPath, content, true, nil); err != nil {
 			return InitResult{Path: targetPath, Targets: selected, Err: fmt.Errorf("could not initialize %s: %w", targetPath, err)}
 		}
 	}
@@ -160,7 +160,7 @@ func selectInitTargets(cfg *Config, filter map[string]bool) ([]string, error) {
 	return selected, nil
 }
 
-func resolveInitDir(scope Scope, cwd, sourceDir string) (absDir, unused string, err error) {
+func resolveInitDir(scope Scope, cwd, sourceDir string) (absDir, scopeDir string, err error) {
 	if sourceDir != "" {
 		expanded, err := fsutil.ExpandUser(sourceDir)
 		if err != nil {
@@ -180,7 +180,7 @@ func resolveInitDir(scope Scope, cwd, sourceDir string) (absDir, unused string, 
 	if err != nil {
 		return "", "", err
 	}
-	scopeDir, err := ScopeRootDir(scope, cwd)
+	scopeDir, err = ScopeRootDir(scope, cwd)
 	if err != nil {
 		return "", "", err
 	}

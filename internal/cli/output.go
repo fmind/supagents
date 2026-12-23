@@ -93,22 +93,23 @@ func emitJSON(w io.Writer, payload any) error {
 func writeTable(w io.Writer, headers []string, rows [][]string, toneFn func(row, col int, cell string) string, noColor bool) error {
 	widths := make([]int, len(headers))
 	for i, h := range headers {
-		widths[i] = len(h)
+		widths[i] = len(ttyText(w, h))
 	}
 	for _, row := range rows {
 		for i, cell := range row {
-			if len(cell) > widths[i] {
-				widths[i] = len(cell)
+			if n := len(ttyText(w, cell)); n > widths[i] {
+				widths[i] = n
 			}
 		}
 	}
 	last := len(headers) - 1
 	fmtCell := func(cell string, col int, tone string) string {
-		styled := style(cell, tone, w, noColor)
+		safe := ttyText(w, cell)
+		styled := style(safe, tone, w, noColor)
 		if col == last {
 			return styled
 		}
-		return styled + strings.Repeat(" ", widths[col]-len(cell))
+		return styled + strings.Repeat(" ", max(0, widths[col]-len(safe)))
 	}
 
 	var b strings.Builder
@@ -138,10 +139,10 @@ func writeTable(w io.Writer, headers []string, rows [][]string, toneFn func(row,
 func printSourceIssues(stderr io.Writer, sources []*supagents.Source, noColor bool) {
 	for _, src := range sources {
 		for _, msg := range src.Warnings {
-			writeErr(stderr, fmt.Sprintf("%s %s: %s", style("WARN", "yellow", stderr, noColor), src.Path, msg))
+			writeErr(stderr, fmt.Sprintf("%s %s: %s", style("WARN", "yellow", stderr, noColor), ttyText(stderr, src.Path), ttyText(stderr, msg)))
 		}
 		for _, msg := range src.Errors {
-			writeErr(stderr, fmt.Sprintf("%s %s: %s", style("ERROR", "red", stderr, noColor), src.Path, msg))
+			writeErr(stderr, fmt.Sprintf("%s %s: %s", style("ERROR", "red", stderr, noColor), ttyText(stderr, src.Path), ttyText(stderr, msg)))
 		}
 	}
 }
@@ -231,6 +232,31 @@ func buildJSONPayload(
 		payload.Diffs = diffs
 	}
 	return payload
+}
+
+// SanitizeTTYText escapes all C0/C1 control characters (including \r, \n, \t, and ESC)
+// and Unicode line separators so untrusted filenames or messages cannot spoof terminal output.
+func SanitizeTTYText(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch {
+		case r == 0x1b:
+			b.WriteString(`\x1b`)
+		case r < 0x20 || (r >= 0x7f && r <= 0x9f) || r == '\u2028' || r == '\u2029':
+			_, _ = fmt.Fprintf(&b, `\u%04X`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func ttyText(w io.Writer, s string) string {
+	if isFileTTY(w) {
+		return SanitizeTTYText(s)
+	}
+	return s
 }
 
 // SanitizeDiffForTTY escapes C0/C1 control characters (other than \n and \t)

@@ -43,6 +43,12 @@ func TestParseMappingRejectsAliasesAndDepth(t *testing.T) {
 	if _, err := frontmatter.ParseMapping("- item\n"); err == nil || !strings.Contains(err.Error(), "mapping") {
 		t.Fatalf("expected mapping error, got %v", err)
 	}
+	if _, err := frontmatter.ParseMapping("name: a\nname: b\n"); err == nil || !strings.Contains(err.Error(), "duplicate") {
+		t.Fatalf("expected duplicate top-level key error, got %v", err)
+	}
+	if _, err := frontmatter.ParseMapping("outer:\n  k: 1\n  k: 2\n"); err == nil || !strings.Contains(err.Error(), "duplicate") {
+		t.Fatalf("expected duplicate nested key error, got %v", err)
+	}
 	empty, err := frontmatter.ParseMapping("   \n")
 	if err != nil || len(empty.Content) != 0 {
 		t.Fatalf("expected empty mapping, got (%v, %v)", empty, err)

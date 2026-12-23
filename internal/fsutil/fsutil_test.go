@@ -151,15 +151,15 @@ func TestAtomicWrite(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "nested", "agent.md")
 
-	changed, err := fsutil.AtomicWrite(target, "hello\n", true)
+	changed, err := fsutil.AtomicWrite(target, "hello\n", true, nil)
 	if err != nil || !changed {
 		t.Fatalf("first write = (%v, %v)", changed, err)
 	}
-	changed, err = fsutil.AtomicWrite(target, "hello\n", true)
+	changed, err = fsutil.AtomicWrite(target, "hello\n", true, nil)
 	if err != nil || changed {
 		t.Fatalf("unchanged write = (%v, %v), want (false, nil)", changed, err)
 	}
-	if _, err := fsutil.AtomicWrite(target, string([]byte{0xff}), false); !errors.Is(err, fsutil.ErrInvalidUTF8) {
+	if _, err := fsutil.AtomicWrite(target, string([]byte{0xff}), false, nil); !errors.Is(err, fsutil.ErrInvalidUTF8) {
 		t.Fatalf("invalid utf8 err = %v, want ErrInvalidUTF8", err)
 	}
 	data, err := os.ReadFile(target)
@@ -197,7 +197,7 @@ func TestAtomicWriteInScopeAndRemoveCheckedRegular(t *testing.T) {
 	scope := t.TempDir()
 	target := filepath.Join(scope, ".claude", "agents", "agent.md")
 
-	changed, err := fsutil.AtomicWriteInScope(scope, target, "owned\n", true)
+	changed, err := fsutil.AtomicWriteInScope(scope, target, "owned\n", true, nil)
 	if err != nil || !changed {
 		t.Fatalf("AtomicWriteInScope = (%v, %v)", changed, err)
 	}
@@ -211,5 +211,216 @@ func TestAtomicWriteInScopeAndRemoveCheckedRegular(t *testing.T) {
 	}
 	if _, err := os.Stat(target); !os.IsNotExist(err) {
 		t.Fatalf("expected file removed, stat err=%v", err)
+	}
+}
+
+func TestResolvePathDanglingSymlink(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX symlinks")
+	}
+	base := t.TempDir()
+	scope := filepath.Join(base, "repo")
+	outside := filepath.Join(base, "outside")
+	if err := os.MkdirAll(filepath.Join(scope, ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	resolvedOutside, err := fsutil.ResolvePath(outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	absLink := filepath.Join(scope, ".claude", "agents")
+	if err := os.Symlink(filepath.Join(outside, "nonexistent"), absLink); err != nil {
+		t.Fatal(err)
+	}
+	gotAbs, err := fsutil.ResolvePath(filepath.Join(absLink, "a.md"))
+	wantAbs := filepath.Join(resolvedOutside, "nonexistent", "a.md")
+	if err != nil || gotAbs != wantAbs {
+		t.Fatalf("ResolvePath(abs dangling) = (%q, %v), want (%q, nil)", gotAbs, err, wantAbs)
+	}
+	escaped, err := fsutil.EscapesScope(filepath.Join(absLink, "a.md"), scope, false)
+	if err != nil || !escaped {
+		t.Fatalf("EscapesScope(abs dangling) = (%v, %v), want (true, nil)", escaped, err)
+	}
+
+	relLink := filepath.Join(scope, ".claude", "rel-agents")
+	if err := os.Symlink(filepath.Join("..", "..", "outside", "nonexistent"), relLink); err != nil {
+		t.Fatal(err)
+	}
+	gotRel, err := fsutil.ResolvePath(filepath.Join(relLink, "a.md"))
+	if err != nil || gotRel != wantAbs {
+		t.Fatalf("ResolvePath(rel dangling) = (%q, %v), want (%q, nil)", gotRel, err, wantAbs)
+	}
+	escapedRel, err := fsutil.EscapesScope(filepath.Join(relLink, "a.md"), scope, false)
+	if err != nil || !escapedRel {
+		t.Fatalf("EscapesScope(rel dangling) = (%v, %v), want (true, nil)", escapedRel, err)
+	}
+
+	loopA := filepath.Join(scope, "loop-a")
+	loopB := filepath.Join(scope, "loop-b")
+	if err := os.Symlink(loopB, loopA); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(loopA, loopB); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fsutil.ResolvePath(filepath.Join(loopA, "a.md")); err == nil {
+		t.Fatal("expected symlink loop error")
+	}
+
+	// Trace A: relative dangling symlink under a symlinked parent dir.
+	outsideDangling := filepath.Join(outside, "dangling-rel")
+	if err := os.MkdirAll(outside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("..", "secret", "missing"), outsideDangling); err != nil {
+		t.Fatal(err)
+	}
+	subLink := filepath.Join(scope, "sub-to-outside")
+	if err := os.Symlink(outside, subLink); err != nil {
+		t.Fatal(err)
+	}
+	resolvedBase, err := fsutil.ResolvePath(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantSecret := filepath.Join(resolvedBase, "secret", "missing", "a.md")
+	gotTraceA, err := fsutil.ResolvePath(filepath.Join(subLink, "dangling-rel", "a.md"))
+	if err != nil || gotTraceA != wantSecret {
+		t.Fatalf("ResolvePath(Trace A) = (%q, %v), want (%q, nil)", gotTraceA, err, wantSecret)
+	}
+	escapedA, err := fsutil.EscapesScope(filepath.Join(subLink, "dangling-rel", "a.md"), scope, true)
+	if err != nil || !escapedA {
+		t.Fatalf("EscapesScope(Trace A) = (%v, %v), want (true, nil)", escapedA, err)
+	}
+
+	// Trace B: dangling symlink target containing in_scope_link/../secret/missing.
+	fooLink := filepath.Join(scope, "foo")
+	if err := os.Symlink(outside, fooLink); err != nil {
+		t.Fatal(err)
+	}
+	traceBLink := filepath.Join(scope, "dangling-foo")
+	if err := os.Symlink("foo/../secret/missing", traceBLink); err != nil {
+		t.Fatal(err)
+	}
+	gotTraceB, err := fsutil.ResolvePath(filepath.Join(traceBLink, "a.md"))
+	if err != nil || gotTraceB != wantSecret {
+		t.Fatalf("ResolvePath(Trace B) = (%q, %v), want (%q, nil)", gotTraceB, err, wantSecret)
+	}
+	escapedB, err := fsutil.EscapesScope(filepath.Join(traceBLink, "a.md"), scope, true)
+	if err != nil || !escapedB {
+		t.Fatalf("EscapesScope(Trace B) = (%v, %v), want (true, nil)", escapedB, err)
+	}
+}
+
+func TestAtomicWriteInScopeSymlinkedWorkspace(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX symlinks")
+	}
+	base := t.TempDir()
+	realScope := filepath.Join(base, "real")
+	outside := filepath.Join(base, "outside")
+	dotfilesAgents := filepath.Join(realScope, "dotfiles", "agents")
+	if err := os.MkdirAll(dotfilesAgents, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linkScope := filepath.Join(base, "link")
+	if err := os.Symlink(realScope, linkScope); err != nil {
+		t.Fatal(err)
+	}
+
+	direct := filepath.Join(linkScope, ".claude", "agents", "a.md")
+	if changed, err := fsutil.AtomicWriteInScope(linkScope, direct, "first\n", true, nil); err != nil || !changed {
+		t.Fatalf("write under symlinked scope failed: (%v, %v)", changed, err)
+	}
+
+	// Legitimate in-scope absolute symlink directory.
+	inScopeLink := filepath.Join(realScope, ".codex", "agents")
+	if err := os.MkdirAll(filepath.Dir(inScopeLink), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dotfilesAgents, inScopeLink); err != nil {
+		t.Fatal(err)
+	}
+	viaAbsLink := filepath.Join(linkScope, ".codex", "agents", "b.md")
+	if changed, err := fsutil.AtomicWriteInScope(linkScope, viaAbsLink, "second\n", true, nil); err != nil || !changed {
+		t.Fatalf("write via in-scope absolute symlink failed: (%v, %v)", changed, err)
+	}
+
+	// Escaping symlink inside symlinked scope must fail closed and never write outside.
+	escapeDir := filepath.Join(realScope, ".grok", "agents")
+	if err := os.MkdirAll(filepath.Dir(escapeDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, escapeDir); err != nil {
+		t.Fatal(err)
+	}
+	escapeTarget := filepath.Join(linkScope, ".grok", "agents", "evil.md")
+	if _, err := fsutil.AtomicWriteInScope(linkScope, escapeTarget, "evil\n", false, nil); err == nil {
+		t.Fatal("expected escaping symlink inside symlinked scope to fail closed")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "evil.md")); !os.IsNotExist(err) {
+		t.Fatalf("must not write outside scope, stat err=%v", err)
+	}
+
+	// checkExisting callback must block overwriting an unowned file.
+	if _, err := fsutil.AtomicWriteInScope(linkScope, direct, "overwrite\n", false, func(existing string) error {
+		if existing != "expected-marker" {
+			return errors.New("not owned")
+		}
+		return nil
+	}); err == nil || !strings.Contains(err.Error(), "not owned") {
+		t.Fatalf("expected checkExisting refusal, got %v", err)
+	}
+	got, err := os.ReadFile(direct)
+	if err != nil || string(got) != "first\n" {
+		t.Fatalf("file was modified despite checkExisting error: (%q, %v)", got, err)
+	}
+}
+
+func TestReadRegularUTF8InScopeSymlinkedWorkspace(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX symlinks")
+	}
+	base := t.TempDir()
+	realScope := filepath.Join(base, "real")
+	outside := filepath.Join(base, "outside")
+	if err := os.MkdirAll(realScope, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linkScope := filepath.Join(base, "link")
+	if err := os.Symlink(realScope, linkScope); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(realScope, "doc.md")
+	if err := os.WriteFile(file, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := fsutil.ReadRegularUTF8InScope(linkScope, filepath.Join(linkScope, "doc.md"), false)
+	if err != nil || got != "hello" {
+		t.Fatalf("ReadRegularUTF8InScope(linkScope) = (%q, %v)", got, err)
+	}
+	sym := filepath.Join(realScope, "sym.md")
+	if err := os.Symlink(file, sym); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fsutil.ReadRegularUTF8InScope(linkScope, filepath.Join(linkScope, "sym.md"), false); !errors.Is(err, fsutil.ErrSymlink) {
+		t.Fatalf("expected ErrSymlink, got %v", err)
+	}
+	outsideFile := filepath.Join(outside, "ext.md")
+	if err := os.WriteFile(outsideFile, []byte("ext"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fsutil.ReadRegularUTF8InScope(linkScope, outsideFile, false); err == nil {
+		t.Fatal("expected error for path outside allowed root")
 	}
 }
