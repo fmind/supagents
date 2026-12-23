@@ -65,7 +65,7 @@ func TestClaimCLIJSONAndEnvOverrides(t *testing.T) {
 		if err := json.Unmarshal([]byte(res.stdout), &payload); err != nil {
 			c.Fatalf("invalid JSON: %v\n%s", err, res.stdout)
 		}
-		if payload["ok"] != true || payload["command"] != "build" || payload["scope"] != "project" {
+		if ok, _ := payload["ok"].(bool); !ok || payload["command"] != "build" || payload["scope"] != "project" {
 			c.Fatalf("unexpected envelope: %+v", payload)
 		}
 		written, _ := payload["written"].([]any)

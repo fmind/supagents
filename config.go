@@ -410,41 +410,55 @@ func applyTargetFields(base TargetConfig, node *yaml.Node) (TargetConfig, bool, 
 		if v.Kind != yaml.ScalarNode || v.Tag != "!!str" {
 			return tc, false, fmt.Errorf("%s must be a string", k.Value)
 		}
-		switch k.Value {
-		case "global_path":
-			if err := validateTargetPath(v.Value, "global_path"); err != nil {
-				return tc, false, err
-			}
-			tc.GlobalPath = v.Value
-		case "project_path":
-			if err := validateTargetPath(v.Value, "project_path"); err != nil {
-				return tc, false, err
-			}
-			tc.ProjectPath = v.Value
+		isProject, err := setTargetField(&tc, k.Value, v.Value)
+		if err != nil {
+			return tc, false, err
+		}
+		if isProject {
 			hasProject = true
-		case "filename_suffix":
-			if v.Value == "" {
-				return tc, false, errors.New("filename_suffix must be a non-empty extension")
-			}
-			tc.FilenameSuffix = v.Value
-		case "format":
-			if v.Value == "" {
-				return tc, false, errors.New("format must be one of [markdown toml]")
-			}
-			tc.Format = OutputFormat(v.Value)
-		case "body_key":
-			if strings.TrimSpace(v.Value) == "" || fsutil.HasControlChars(v.Value) {
-				return tc, false, errors.New("body_key must be a non-empty string without control characters")
-			}
-			tc.BodyKey = v.Value
-		default:
-			return tc, false, fmt.Errorf("unknown target field(s): %s", k.Value)
 		}
 	}
 	if tc.GlobalPath == "" || tc.ProjectPath == "" {
 		return tc, false, errors.New("target requires both global_path and project_path")
 	}
 	return tc, hasProject, nil
+}
+
+func setTargetField(tc *TargetConfig, key, val string) (bool, error) {
+	switch key {
+	case "global_path":
+		if err := validateTargetPath(val, "global_path"); err != nil {
+			return false, err
+		}
+		tc.GlobalPath = val
+		return false, nil
+	case "project_path":
+		if err := validateTargetPath(val, "project_path"); err != nil {
+			return false, err
+		}
+		tc.ProjectPath = val
+		return true, nil
+	case "filename_suffix":
+		if val == "" {
+			return false, errors.New("filename_suffix must be a non-empty extension")
+		}
+		tc.FilenameSuffix = val
+		return false, nil
+	case "format":
+		if val == "" {
+			return false, errors.New("format must be one of [markdown toml]")
+		}
+		tc.Format = OutputFormat(val)
+		return false, nil
+	case "body_key":
+		if strings.TrimSpace(val) == "" || fsutil.HasControlChars(val) {
+			return false, errors.New("body_key must be a non-empty string without control characters")
+		}
+		tc.BodyKey = val
+		return false, nil
+	default:
+		return false, fmt.Errorf("unknown target field(s): %s", key)
+	}
 }
 
 func hasUppercaseForm(s string) bool {

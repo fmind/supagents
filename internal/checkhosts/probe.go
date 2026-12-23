@@ -65,7 +65,7 @@ func isUnconfiguredMiseShim(command, stderr string) bool {
 
 // Probe compiles examplePath in a disposable project and checks installed host CLIs.
 func Probe(ctx context.Context, examplePath string, out io.Writer) (bool, error) {
-	raw, err := os.ReadFile(examplePath) // #nosec G304 -- caller supplies repository example path.
+	raw, err := os.ReadFile(examplePath) //nolint:gosec // G304: caller supplies repository example path
 	if err != nil {
 		return false, err
 	}
@@ -85,7 +85,7 @@ func Probe(ctx context.Context, examplePath string, out io.Writer) (bool, error)
 		return false, err
 	}
 	synthetic := strings.Replace(exampleText, "name: reviewer\n", "name: "+probeAgentName+"\n", 1)
-	if err := os.WriteFile(filepath.Join(srcDir, probeAgentName+".md"), []byte(synthetic), 0o600); err != nil { // #nosec G703 -- path is inside freshly created temp directory.
+	if err := os.WriteFile(filepath.Join(srcDir, probeAgentName+".md"), []byte(synthetic), 0o600); err != nil { //nolint:gosec // G703: path is inside freshly created temp directory
 		return false, err
 	}
 
@@ -200,15 +200,15 @@ func probeHost(ctx context.Context, spec hostSpec, cmdPath, project, probeHome s
 	return false
 }
 
-func runBounded(parent context.Context, bin string, args []string, dir string, env []string) (string, string, bool, error) {
+func runBounded(parent context.Context, bin string, args []string, dir string, env []string) (stdoutStr, stderrStr string, timedOut bool, err error) {
 	ctx, cancel := context.WithTimeout(parent, probeTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, args...) // #nosec G204 -- fixed host binary list.
+	cmd := exec.CommandContext(ctx, bin, args...) //nolint:gosec // G204: fixed host binary list
 	cmd.Dir = dir
 	cmd.Env = env
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	err := cmd.Run()
+	err = cmd.Run()
 	return stdout.String(), stderr.String(), errors.Is(ctx.Err(), context.DeadlineExceeded), err
 }

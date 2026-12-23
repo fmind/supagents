@@ -185,26 +185,7 @@ func populateSourceFields(src *Source, fm *yaml.Node, knownTargets map[string]bo
 }
 
 func readSourceFile(path, kind string, partial bool, allowedRoot string) (string, error) {
-	var text string
-	var err error
-	if allowedRoot != "" {
-		resolved, rerr := fsutil.ResolvePath(path)
-		if rerr != nil {
-			return "", rerr
-		}
-		if !fsutil.IsWithin(resolved, allowedRoot) {
-			return "", &frontmatter.ParseError{Message: fmt.Sprintf("%s resolves outside allowed root: %s", kind, filepath.Base(path))}
-		}
-		if partial {
-			text, err = fsutil.ReadRegularUTF8InScope(allowedRoot, path, false)
-		} else {
-			// Open the resolved in-scope target with O_NOFOLLOW inside os.Root so
-			// legitimate in-scope absolute symlinks work while FIFOs and races fail closed.
-			text, err = fsutil.ReadRegularUTF8InScope(allowedRoot, resolved, false)
-		}
-	} else {
-		text, err = fsutil.ReadRegularUTF8(path, !partial)
-	}
+	text, err := readSourceContent(path, kind, partial, allowedRoot)
 	if err != nil {
 		if errors.Is(err, fsutil.ErrNonRegular) {
 			return "", &frontmatter.ParseError{Message: fmt.Sprintf("%s is not a regular file: %s", kind, filepath.Base(path))}
@@ -215,6 +196,25 @@ func readSourceFile(path, kind string, partial bool, allowedRoot string) (string
 		return "", err
 	}
 	return text, nil
+}
+
+func readSourceContent(path, kind string, partial bool, allowedRoot string) (string, error) {
+	if allowedRoot == "" {
+		return fsutil.ReadRegularUTF8(path, !partial)
+	}
+	resolved, rerr := fsutil.ResolvePath(path)
+	if rerr != nil {
+		return "", rerr
+	}
+	if !fsutil.IsWithin(resolved, allowedRoot) {
+		return "", &frontmatter.ParseError{Message: fmt.Sprintf("%s resolves outside allowed root: %s", kind, filepath.Base(path))}
+	}
+	if partial {
+		return fsutil.ReadRegularUTF8InScope(allowedRoot, path, false)
+	}
+	// Open the resolved in-scope target with O_NOFOLLOW inside os.Root so
+	// legitimate in-scope absolute symlinks work while FIFOs and races fail closed.
+	return fsutil.ReadRegularUTF8InScope(allowedRoot, resolved, false)
 }
 
 type cachedRaw struct {
@@ -526,38 +526,14 @@ func Parse(path, root string, knownTargets map[string]bool) (*Source, error) {
 	return ResolveInheritance(path, root, knownTargets, false, nil, nil, "")
 }
 
-func resolveCollectRoot(scopeDir, srcRoot string, explicitSourceDir, requireExists bool) (string, string, []PathError) {
-	if !explicitSourceDir {
-		isLink, err := fsutil.IsSymlink(srcRoot)
-		if err != nil {
-			return "", "", []PathError{{Path: srcRoot, Message: err.Error()}}
-		}
-		_, statErr := os.Stat(srcRoot)
-		exists := statErr == nil
-		if exists || isLink {
-			escaped, escErr := fsutil.EscapesScope(srcRoot, scopeDir, true)
-			if escErr != nil {
-				return "", "", []PathError{{Path: srcRoot, Message: escErr.Error()}}
-			}
-			if escaped {
-				return "", "", []PathError{{Path: srcRoot, Message: "source directory resolves outside " + scopeDir}}
-			}
-		}
-		if err := fsutil.CheckParentDirs(srcRoot); err != nil {
-			return "", "", []PathError{{Path: srcRoot, Message: err.Error()}}
-		}
-		if requireExists {
-			info, err := os.Stat(srcRoot)
-			if err != nil || !info.IsDir() {
-				return "", "", []PathError{{Path: srcRoot, Message: "source directory does not exist"}}
-			}
-		}
-		allowed, err := fsutil.ResolvePath(scopeDir)
-		if err != nil {
-			return "", "", []PathError{{Path: srcRoot, Message: err.Error()}}
-		}
-		return srcRoot, allowed, nil
+func resolveCollectRoot(scopeDir, srcRoot string, explicitSourceDir, requireExists bool) (root, allowedRoot string, errs []PathError) {
+	if explicitSourceDir {
+		return resolveExplicitCollectRoot(srcRoot)
 	}
+	return resolveScopedCollectRoot(scopeDir, srcRoot, requireExists)
+}
+
+func resolveExplicitCollectRoot(srcRoot string) (root, allowedRoot string, errs []PathError) {
 	info, err := os.Stat(srcRoot)
 	if err != nil || !info.IsDir() {
 		return "", "", []PathError{{Path: srcRoot, Message: "source directory does not exist"}}
@@ -567,6 +543,44 @@ func resolveCollectRoot(scopeDir, srcRoot string, explicitSourceDir, requireExis
 		return "", "", []PathError{{Path: srcRoot, Message: err.Error()}}
 	}
 	return srcRoot, allowed, nil
+}
+
+func resolveScopedCollectRoot(scopeDir, srcRoot string, requireExists bool) (root, allowedRoot string, errs []PathError) {
+	if err := checkScopedSourceDir(scopeDir, srcRoot, requireExists); err != nil {
+		return "", "", []PathError{{Path: srcRoot, Message: err.Error()}}
+	}
+	allowed, err := fsutil.ResolvePath(scopeDir)
+	if err != nil {
+		return "", "", []PathError{{Path: srcRoot, Message: err.Error()}}
+	}
+	return srcRoot, allowed, nil
+}
+
+func checkScopedSourceDir(scopeDir, srcRoot string, requireExists bool) error {
+	isLink, err := fsutil.IsSymlink(srcRoot)
+	if err != nil {
+		return err
+	}
+	_, statErr := os.Stat(srcRoot)
+	if statErr == nil || isLink {
+		escaped, escErr := fsutil.EscapesScope(srcRoot, scopeDir, true)
+		if escErr != nil {
+			return escErr
+		}
+		if escaped {
+			return errors.New("source directory resolves outside " + scopeDir)
+		}
+	}
+	if err := fsutil.CheckParentDirs(srcRoot); err != nil {
+		return err
+	}
+	if requireExists {
+		info, err := os.Stat(srcRoot)
+		if err != nil || !info.IsDir() {
+			return errors.New("source directory does not exist")
+		}
+	}
+	return nil
 }
 
 func validatePartialPostorder(

@@ -1,7 +1,7 @@
 # :schema https://mise.jdx.dev/schema/mise.json
 # Docs: https://mise.jdx.dev/configuration.html
 
-# Fail early on a mise older than the one CI pins (keep equal to the workflow `version:`).
+# Fail early on a mise older than the baseline this repo requires.
 min_version = "2026.12.12"
 
 [settings]
@@ -65,6 +65,11 @@ run = [
   "betterleaks config check --config .betterleaks.toml",
   "betterleaks fs . --config .betterleaks.toml --redact=100 --no-banner",
 ]
+
+[tasks."check:mermaid"]
+description = "Validate Mermaid diagrams in README.md (strict v13)"
+# Uses workstation-installed check_mermaid.py and global npm:mermaid; pin node + npm:mermaid and vendor the script to gate CI.
+run = "python3 -I ~/.agents/skills/diagrams-as-code/references/mermaid/scripts/check_mermaid.py --strict-warnings README.md"
 
 [tasks.claims]
 description = "Regenerate dogfood living specifications under claims/"

@@ -77,7 +77,7 @@ func nextLine(s string, pos int) (line string, next int, ok bool) {
 
 // Split separates Markdown text into its YAML frontmatter block and trimmed body
 // without splitting the entire body into a slice of lines.
-func Split(text string) (string, string, error) {
+func Split(text string) (frontmatterYAML, body string, err error) {
 	cleaned := strings.TrimPrefix(text, "\ufeff")
 	cleaned = strings.ReplaceAll(cleaned, "\r\n", "\n")
 	cleaned = strings.ReplaceAll(cleaned, "\r", "\n")

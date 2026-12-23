@@ -92,8 +92,7 @@ func ReadRegularUTF8(path string, followSymlinks bool) (string, error) {
 	if !followSymlinks {
 		flags |= syscall.O_NOFOLLOW
 	}
-	// #nosec G304 -- callers confine paths before reading regular files.
-	f, err := os.OpenFile(path, flags, 0)
+	f, err := os.OpenFile(path, flags, 0) //nolint:gosec // callers confine paths before reading regular files
 	if err != nil {
 		if !followSymlinks && errors.Is(err, syscall.ELOOP) {
 			return "", fmt.Errorf("%w: %s", ErrSymlink, path)
@@ -297,15 +296,14 @@ func FindSymlinkUnder(path, base string) (string, error) {
 			return "", err
 		}
 		if isLink {
-			if allowed[cur] {
-				resolved, err := ResolvePath(cur)
-				if err != nil {
-					return "", err
-				}
-				cur = resolved
-			} else {
+			if !allowed[cur] {
 				return cur, nil
 			}
+			resolved, err := ResolvePath(cur)
+			if err != nil {
+				return "", err
+			}
+			cur = resolved
 		}
 	}
 	return "", nil
@@ -321,19 +319,7 @@ func CheckParentDirs(parent string) error {
 	for {
 		info, err := os.Lstat(cur)
 		if err == nil {
-			if info.Mode()&os.ModeSymlink != 0 {
-				if _, statErr := os.Stat(cur); statErr != nil {
-					if errors.Is(statErr, os.ErrNotExist) {
-						return fmt.Errorf("refusing broken symlink in source path: %s", cur)
-					}
-					return statErr
-				}
-				return nil
-			}
-			if !info.IsDir() {
-				return fmt.Errorf("%s exists and is not a directory", cur)
-			}
-			return nil
+			return checkExistingParent(cur, info)
 		}
 		if !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -344,6 +330,22 @@ func CheckParentDirs(parent string) error {
 		}
 		cur = next
 	}
+}
+
+func checkExistingParent(cur string, info os.FileInfo) error {
+	if info.Mode()&os.ModeSymlink != 0 {
+		if _, statErr := os.Stat(cur); statErr != nil {
+			if errors.Is(statErr, os.ErrNotExist) {
+				return fmt.Errorf("refusing broken symlink in source path: %s", cur)
+			}
+			return statErr
+		}
+		return nil
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%s exists and is not a directory", cur)
+	}
+	return nil
 }
 
 // AtomicWrite writes UTF-8 content to path via same-directory temp file, fsync, and rename.
@@ -358,7 +360,7 @@ func AtomicWrite(path, content string, skipIfUnchanged bool) (bool, error) {
 		}
 	}
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o777); err != nil { // #nosec G301 -- honor process umask cleanly.
+	if err := os.MkdirAll(dir, 0o777); err != nil { //nolint:gosec // G301: honor process umask cleanly
 		return false, err
 	}
 	tmpPath, f, err := createTempInDir(dir)
@@ -371,7 +373,7 @@ func AtomicWrite(path, content string, skipIfUnchanged bool) (bool, error) {
 			_ = os.Remove(tmpPath)
 		}
 	}()
-	if _, err := io.WriteString(f, content); err != nil {
+	if _, err := f.WriteString(content); err != nil {
 		_ = f.Close()
 		return false, err
 	}
@@ -437,7 +439,7 @@ func AtomicWriteInScope(scopeDir, path, content string, skipIfUnchanged bool) (b
 			_ = root.Remove(tmpRel)
 		}
 	}()
-	if _, err := io.WriteString(f, content); err != nil {
+	if _, err := f.WriteString(content); err != nil {
 		_ = f.Close()
 		return false, err
 	}
@@ -485,7 +487,7 @@ func createTempInDir(dir string) (string, *os.File, error) {
 		}
 		name := ".supagents-" + hex.EncodeToString(buf[:]) + ".tmp"
 		tmpPath := filepath.Join(dir, name)
-		// #nosec G304,G302 -- random temp file confined to target directory, mode 0o666 lets the kernel apply process umask atomically.
+		//nolint:gosec // G304,G302: random temp file confined to target directory, mode 0o666 lets the kernel apply process umask atomically
 		f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
 		if err == nil {
 			return tmpPath, f, nil

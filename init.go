@@ -160,7 +160,7 @@ func selectInitTargets(cfg *Config, filter map[string]bool) ([]string, error) {
 	return selected, nil
 }
 
-func resolveInitDir(scope Scope, cwd, sourceDir string) (string, string, error) {
+func resolveInitDir(scope Scope, cwd, sourceDir string) (absDir, unused string, err error) {
 	if sourceDir != "" {
 		expanded, err := fsutil.ExpandUser(sourceDir)
 		if err != nil {

@@ -279,31 +279,7 @@ func renderBuildSummary(stdout io.Writer, summary supagents.BuildSummary, diffs 
 		rows = append(rows, []string{"-", "-", "obsolete", o})
 	}
 	if len(rows) > 0 {
-		tones := map[string]string{
-			"wrote":       "green",
-			"would write": "cyan",
-			"obsolete":    "yellow",
-			"unchanged":   "dim",
-		}
-		toneFn := func(_, col int, cell string) string {
-			switch col {
-			case 0:
-				if cell == "-" {
-					return "dim"
-				}
-				return "bold"
-			case 1:
-				if cell == "-" {
-					return "dim"
-				}
-				return "cyan"
-			case 2:
-				return tones[cell]
-			default:
-				return ""
-			}
-		}
-		if err := writeTable(stdout, []string{"SOURCE", "TARGET", "STATUS", "OUTPUT"}, rows, toneFn, noColor); err != nil {
+		if err := writeTable(stdout, []string{"SOURCE", "TARGET", "STATUS", "OUTPUT"}, rows, buildSummaryTone, noColor); err != nil {
 			return err
 		}
 	}
@@ -330,4 +306,31 @@ func renderBuildSummary(stdout io.Writer, summary supagents.BuildSummary, diffs 
 		len(summary.FatalErrors)+summary.ErrorCount(),
 	)
 	return writeOut(stdout, line)
+}
+
+func buildSummaryTone(_, col int, cell string) string {
+	switch col {
+	case 0:
+		if cell == "-" {
+			return "dim"
+		}
+		return "bold"
+	case 1:
+		if cell == "-" {
+			return "dim"
+		}
+		return "cyan"
+	case 2:
+		switch cell {
+		case "wrote":
+			return "green"
+		case "would write":
+			return "cyan"
+		case "obsolete":
+			return "yellow"
+		case "unchanged":
+			return "dim"
+		}
+	}
+	return ""
 }

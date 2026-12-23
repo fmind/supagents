@@ -16,12 +16,11 @@ func OutputDiff(path, content string) (string, error) {
 	previous, err := fsutil.ReadRegularUTF8(path, false)
 	exists := true
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			previous = ""
-			exists = false
-		} else {
+		if !errors.Is(err, os.ErrNotExist) {
 			return "", err
 		}
+		previous = ""
+		exists = false
 	}
 	fromName := "/dev/null"
 	if exists {
@@ -120,34 +119,9 @@ func buildHunks(ops []diffOp, context int) []diffHunk {
 			continue
 		}
 		start := max(0, i-context)
-		end := i
-		for end < len(ops) {
-			if ops[end].kind != ' ' {
-				end++
-				continue
-			}
-			// Extend through gaps small enough to merge adjacent hunks.
-			next := end
-			for next < len(ops) && ops[next].kind == ' ' {
-				next++
-			}
-			if next < len(ops) && next-end <= context*2 {
-				end = next
-				continue
-			}
-			end = min(len(ops), end+context)
-			break
-		}
+		end := hunkEnd(ops, i, context)
 		aStart, bStart := countLinesBefore(ops[:start])
-		var aCount, bCount int
-		for _, op := range ops[start:end] {
-			if op.kind == ' ' || op.kind == '-' {
-				aCount++
-			}
-			if op.kind == ' ' || op.kind == '+' {
-				bCount++
-			}
-		}
+		aCount, bCount := countLinesBefore(ops[start:end])
 		if aCount > 0 {
 			aStart++
 		}
@@ -166,7 +140,28 @@ func buildHunks(ops []diffOp, context int) []diffHunk {
 	return hunks
 }
 
-func countLinesBefore(ops []diffOp) (int, int) {
+func hunkEnd(ops []diffOp, start, context int) int {
+	end := start
+	for end < len(ops) {
+		if ops[end].kind != ' ' {
+			end++
+			continue
+		}
+		// Extend through gaps small enough to merge adjacent hunks.
+		next := end
+		for next < len(ops) && ops[next].kind == ' ' {
+			next++
+		}
+		if next < len(ops) && next-end <= context*2 {
+			end = next
+			continue
+		}
+		return min(len(ops), end+context)
+	}
+	return end
+}
+
+func countLinesBefore(ops []diffOp) (aLines, bLines int) {
 	var a, b int
 	for _, op := range ops {
 		if op.kind == ' ' || op.kind == '-' {

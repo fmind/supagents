@@ -1,13 +1,16 @@
 package render_test
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/pelletier/go-toml/v2"
+	"go.yaml.in/yaml/v4"
 
 	"github.com/fmind/supagents/v3/internal/frontmatter"
 	"github.com/fmind/supagents/v3/internal/render"
@@ -73,7 +76,7 @@ empty_map: {}
 	if err := toml.Unmarshal([]byte(encoded), &got); err != nil {
 		t.Fatalf("go-toml rejected emitted TOML:\n%s\nerr: %v", encoded, err)
 	}
-	if got["name"] != "reviewer" || got["count"] != int64(42) || got["enabled"] != false {
+	if enabled, ok := got["enabled"].(bool); got["name"] != "reviewer" || got["count"] != int64(42) || !ok || enabled {
 		t.Fatalf("unexpected decoded values: %#v", got)
 	}
 	if got["quoted.key"] != "value" {
@@ -81,7 +84,7 @@ empty_map: {}
 	}
 	mcp, _ := got["mcp_servers"].(map[string]any)
 	ex, _ := mcp["example"].(map[string]any)
-	if ex["enabled"] != false {
+	if enabled, ok := ex["enabled"].(bool); !ok || enabled {
 		t.Fatalf("nested table mismatch: %#v", got)
 	}
 }
@@ -105,6 +108,72 @@ func TestEncodeTOMLRejectsUint64Overflow(t *testing.T) {
 	}
 	if _, err := render.EncodeTOML(node); err == nil || !strings.Contains(err.Error(), "64-bit") {
 		t.Fatalf("expected signed 64-bit overflow error, got %v", err)
+	}
+}
+
+func TestEncodeTOMLBoundaries(t *testing.T) {
+	t.Parallel()
+	for _, src := range []string{
+		"nested:\n  empty: null\n",
+		"items: [ok, null]\n",
+	} {
+		node, err := frontmatter.ParseMapping(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := render.EncodeTOML(node); err == nil || !strings.Contains(err.Error(), "null") {
+			t.Fatalf("EncodeTOML(%q) expected null error, got %v", src, err)
+		}
+	}
+
+	src := strings.Join([]string{
+		"ts: 2026-12-22T21:00:00Z",
+		"day: 2026-12-22",
+		"nan_val: .nan",
+		"pos_inf: .inf",
+		"neg_inf: -.inf",
+		"",
+	}, "\n")
+	node, err := frontmatter.ParseMapping(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := render.EncodeTOML(node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := toml.Unmarshal([]byte(encoded), &got); err != nil {
+		t.Fatalf("toml.Unmarshal failed:\n%s\nerr: %v", encoded, err)
+	}
+	wantTS := time.Date(2026, 12, 22, 21, 0, 0, 0, time.UTC)
+	if ts, ok := got["ts"].(time.Time); !ok || !ts.Equal(wantTS) {
+		t.Fatalf("ts = %#v, want %v", got["ts"], wantTS)
+	}
+	wantDay := toml.LocalDate{Year: 2026, Month: 12, Day: 22}
+	if day, ok := got["day"].(toml.LocalDate); !ok || day != wantDay {
+		t.Fatalf("day = %#v, want %#v", got["day"], wantDay)
+	}
+	if nanVal, ok := got["nan_val"].(float64); !ok || !math.IsNaN(nanVal) {
+		t.Fatalf("nan_val = %#v, want NaN", got["nan_val"])
+	}
+	if posInf, ok := got["pos_inf"].(float64); !ok || !math.IsInf(posInf, 1) {
+		t.Fatalf("pos_inf = %#v, want +Inf", got["pos_inf"])
+	}
+	if negInf, ok := got["neg_inf"].(float64); !ok || !math.IsInf(negInf, -1) {
+		t.Fatalf("neg_inf = %#v, want -Inf", got["neg_inf"])
+	}
+
+	badUTF8 := &yaml.Node{
+		Kind: yaml.MappingNode,
+		Tag:  "!!map",
+		Content: []*yaml.Node{
+			{Kind: yaml.ScalarNode, Tag: "!!str", Value: "bad"},
+			{Kind: yaml.ScalarNode, Tag: "!!str", Value: string([]byte{0xff, 0xfe})},
+		},
+	}
+	if _, err := render.EncodeTOML(badUTF8); err == nil || !strings.Contains(err.Error(), "UTF-8") {
+		t.Fatalf("expected invalid UTF-8 error, got %v", err)
 	}
 }
 

@@ -90,38 +90,47 @@ func Output(relPath string, fm *yaml.Node, body, format, bodyKey string) (string
 	}
 	trimmedBody := strings.TrimRight(body, "\n")
 
-	var content string
-	if format == "toml" {
-		if frontmatter.MapIndex(fm, bodyKey) >= 0 {
-			return "", &frontmatter.ParseError{Message: fmt.Sprintf("%q is reserved for the source body", bodyKey)}
-		}
-		data := frontmatter.CloneNode(fm)
-		if data == nil {
-			data = frontmatter.NewMapping()
-		}
-		frontmatter.MapSet(data, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: bodyKey}, &yaml.Node{
-			Kind:  yaml.ScalarNode,
-			Tag:   "!!str",
-			Value: trimmedBody + "\n",
-		})
-		tomlText, err := EncodeTOML(data)
-		if err != nil {
-			return "", &frontmatter.ParseError{Message: fmt.Sprintf("frontmatter cannot be represented as TOML: %v", err)}
-		}
-		content = marker + "\n" + tomlText
-	} else {
-		fmText := ""
-		if fm != nil && len(fm.Content) > 0 {
-			fmText, err = frontmatter.DumpYAML(fm)
-			if err != nil {
-				return "", err
-			}
-		}
-		content = "---\n" + marker + "\n" + fmText + "---\n\n" + trimmedBody + "\n"
+	content, err := renderOutputContent(marker, fm, trimmedBody, format, bodyKey)
+	if err != nil {
+		return "", err
 	}
-
 	if !utf8.ValidString(content) {
 		return "", &frontmatter.ParseError{Message: "output cannot be encoded as UTF-8"}
 	}
 	return content, nil
+}
+
+func renderOutputContent(marker string, fm *yaml.Node, trimmedBody, format, bodyKey string) (string, error) {
+	if format == "toml" {
+		return renderTOMLOutput(marker, fm, trimmedBody, bodyKey)
+	}
+	fmText := ""
+	if fm != nil && len(fm.Content) > 0 {
+		var err error
+		fmText, err = frontmatter.DumpYAML(fm)
+		if err != nil {
+			return "", err
+		}
+	}
+	return "---\n" + marker + "\n" + fmText + "---\n\n" + trimmedBody + "\n", nil
+}
+
+func renderTOMLOutput(marker string, fm *yaml.Node, trimmedBody, bodyKey string) (string, error) {
+	if frontmatter.MapIndex(fm, bodyKey) >= 0 {
+		return "", &frontmatter.ParseError{Message: fmt.Sprintf("%q is reserved for the source body", bodyKey)}
+	}
+	data := frontmatter.CloneNode(fm)
+	if data == nil {
+		data = frontmatter.NewMapping()
+	}
+	frontmatter.MapSet(data, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: bodyKey}, &yaml.Node{
+		Kind:  yaml.ScalarNode,
+		Tag:   "!!str",
+		Value: trimmedBody + "\n",
+	})
+	tomlText, err := EncodeTOML(data)
+	if err != nil {
+		return "", &frontmatter.ParseError{Message: fmt.Sprintf("frontmatter cannot be represented as TOML: %v", err)}
+	}
+	return marker + "\n" + tomlText, nil
 }

@@ -134,21 +134,8 @@ func scanOrphans(collected []*Source, partialPaths []string, opts Options) ([]st
 }
 
 func scanTargetDir(outDir string, target TargetConfig, scopeDir string, expected map[string]bool, orphans map[string]string, allowSymlinkDir bool) *PathError {
-	escaped, err := fsutil.EscapesScope(outDir, scopeDir, false)
-	if err != nil {
-		return &PathError{Path: outDir, Message: err.Error()}
-	}
-	if escaped {
-		return &PathError{Path: outDir, Message: "output directory resolves outside " + scopeDir}
-	}
-	if !allowSymlinkDir {
-		link, err := fsutil.FindSymlinkUnder(outDir, scopeDir)
-		if err != nil {
-			return &PathError{Path: outDir, Message: err.Error()}
-		}
-		if link != "" {
-			return &PathError{Path: link, Message: "refusing symlinked output directory: " + link}
-		}
+	if perr := checkTargetDirScope(outDir, scopeDir, allowSymlinkDir); perr != nil {
+		return perr
 	}
 	entries, err := os.ReadDir(outDir)
 	if err != nil {
@@ -191,6 +178,27 @@ func scanTargetDir(outDir string, target TargetConfig, scopeDir string, expected
 		if render.HasMarker(content) {
 			orphans[resolved] = candidate
 		}
+	}
+	return nil
+}
+
+func checkTargetDirScope(outDir, scopeDir string, allowSymlinkDir bool) *PathError {
+	escaped, err := fsutil.EscapesScope(outDir, scopeDir, false)
+	if err != nil {
+		return &PathError{Path: outDir, Message: err.Error()}
+	}
+	if escaped {
+		return &PathError{Path: outDir, Message: "output directory resolves outside " + scopeDir}
+	}
+	if allowSymlinkDir {
+		return nil
+	}
+	link, err := fsutil.FindSymlinkUnder(outDir, scopeDir)
+	if err != nil {
+		return &PathError{Path: outDir, Message: err.Error()}
+	}
+	if link != "" {
+		return &PathError{Path: link, Message: "refusing symlinked output directory: " + link}
 	}
 	return nil
 }

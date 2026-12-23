@@ -12,15 +12,15 @@ import (
 	"github.com/fmind/supagents/v3/internal/cli"
 )
 
-func runInDir(t *testing.T, dir string, args ...string) (int, string, string) {
+func runInDir(t *testing.T, dir string, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
 	t.Chdir(dir)
 	var out, errBuf bytes.Buffer
-	code := cli.Run(t.Context(), append([]string{"supagents"}, args...), strings.NewReader(""), &out, &errBuf, "3.0.0")
+	code = cli.Run(t.Context(), append([]string{"supagents"}, args...), strings.NewReader(""), &out, &errBuf, "3.0.0")
 	return code, out.String(), errBuf.String()
 }
 
-func TestBareVersionAndHelp(t *testing.T) {
+func TestBareVersionAndHelp(t *testing.T) { //nolint:paralleltest // runInDir calls t.Chdir
 	dir := t.TempDir()
 	code, out, errOut := runInDir(t, dir)
 	if code != 2 || errOut == "" || out != "" {
@@ -36,7 +36,7 @@ func TestBareVersionAndHelp(t *testing.T) {
 	}
 }
 
-func TestUnknownCommandAndFlagConflicts(t *testing.T) {
+func TestUnknownCommandAndFlagConflicts(t *testing.T) { //nolint:paralleltest // runInDir calls t.Chdir
 	dir := t.TempDir()
 	code, _, errOut := runInDir(t, dir, "bogus")
 	if code != 2 || !strings.Contains(errOut, "unknown command") {
@@ -60,7 +60,7 @@ func TestUnknownCommandAndFlagConflicts(t *testing.T) {
 	}
 }
 
-func TestJSONWorkflowAcrossCommands(t *testing.T) {
+func TestJSONWorkflowAcrossCommands(t *testing.T) { //nolint:paralleltest // runInDir calls t.Chdir
 	dir := t.TempDir()
 	code, out, _ := runInDir(t, dir, "init", "reviewer", "--project", "-t", "claude", "-t", "codex", "--json")
 	if code != 0 {
@@ -70,7 +70,7 @@ func TestJSONWorkflowAcrossCommands(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &initEnv); err != nil {
 		t.Fatalf("invalid init JSON: %v\n%s", err, out)
 	}
-	if initEnv["ok"] != true || initEnv["command"] != "init" {
+	if ok, _ := initEnv["ok"].(bool); !ok || initEnv["command"] != "init" {
 		t.Fatalf("unexpected init JSON: %+v", initEnv)
 	}
 
@@ -97,8 +97,11 @@ func TestJSONWorkflowAcrossCommands(t *testing.T) {
 		t.Fatalf("check failed: %d", code)
 	}
 	var checkEnv map[string]any
-	if err := json.Unmarshal([]byte(out), &checkEnv); err != nil || checkEnv["ok"] != true {
+	if err := json.Unmarshal([]byte(out), &checkEnv); err != nil {
 		t.Fatalf("unexpected check JSON: %v %s", err, out)
+	}
+	if ok, _ := checkEnv["ok"].(bool); !ok {
+		t.Fatalf("unexpected check JSON: %+v", checkEnv)
 	}
 
 	if err := os.Remove(filepath.Join(dir, ".agents", "supagents", "reviewer.md")); err != nil {
@@ -109,8 +112,11 @@ func TestJSONWorkflowAcrossCommands(t *testing.T) {
 		t.Fatalf("clean dry-run failed: %d", code)
 	}
 	var cleanEnv map[string]any
-	if err := json.Unmarshal([]byte(out), &cleanEnv); err != nil || cleanEnv["dry_run"] != true {
+	if err := json.Unmarshal([]byte(out), &cleanEnv); err != nil {
 		t.Fatalf("unexpected clean JSON: %v %s", err, out)
+	}
+	if dryRun, _ := cleanEnv["dry_run"].(bool); !dryRun {
+		t.Fatalf("unexpected clean JSON: %+v", cleanEnv)
 	}
 }
 
