@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -29,6 +30,9 @@ func buildBinary() (string, error) {
 			return
 		}
 		target := filepath.Join(dir, "supagents")
+		if runtime.GOOS == "windows" {
+			target += ".exe"
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, "go", "build", "-o", target, "./cmd/supagents")
@@ -95,24 +99,57 @@ func cleanEnv(fallbackHome string, overrides []string) []string {
 		"XDG_CONFIG_HOME=" + filepath.Join(fallbackHome, ".config"),
 		"NO_COLOR=1",
 	}
+	if runtime.GOOS == "windows" {
+		env = append(env,
+			"USERPROFILE="+fallbackHome,
+			"APPDATA="+filepath.Join(fallbackHome, "AppData", "Roaming"),
+		)
+		for _, k := range []string{"SYSTEMROOT", "TEMP", "TMP"} {
+			if v := os.Getenv(k); v != "" {
+				env = append(env, k+"="+v)
+			}
+		}
+	}
+	hasExplicitUserProfile := false
+	var homeOverride string
 	for _, kv := range overrides {
-		k, _, ok := strings.Cut(kv, "=")
+		k, v, ok := strings.Cut(kv, "=")
 		if !ok {
 			continue
 		}
-		replaced := false
-		for i, cur := range env {
-			if strings.HasPrefix(cur, k+"=") {
-				env[i] = kv
-				replaced = true
-				break
-			}
+		if k == "HOME" {
+			homeOverride = v
 		}
-		if !replaced {
-			env = append(env, kv)
+		if strings.EqualFold(k, "USERPROFILE") {
+			hasExplicitUserProfile = true
 		}
+		env = setEnvVar(env, k, kv)
+	}
+	if runtime.GOOS == "windows" && homeOverride != "" && !hasExplicitUserProfile {
+		env = setEnvVar(env, "USERPROFILE", "USERPROFILE="+homeOverride)
 	}
 	return env
+}
+
+func setEnvVar(env []string, key, kv string) []string {
+	for i, cur := range env {
+		curKey, _, ok := strings.Cut(cur, "=")
+		if ok && (curKey == key || (runtime.GOOS == "windows" && strings.EqualFold(curKey, key))) {
+			env[i] = kv
+			return env
+		}
+	}
+	return append(env, kv)
+}
+
+func symlinkOrSkip(t *testing.T, oldname, newname string) {
+	t.Helper()
+	if err := os.Symlink(oldname, newname); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlinks unavailable on Windows without elevated privileges: %v", err)
+		}
+		t.Fatal(err)
+	}
 }
 
 func writeClaimFile(c *claims.C, path, content string) {

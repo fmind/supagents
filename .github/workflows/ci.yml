@@ -36,6 +36,10 @@ jobs:
             os: macos-15
             install_args: --locked -- go gotestsum
             full: false
+          - name: Test on Windows
+            os: windows-2025
+            install_args: --locked -- go gotestsum
+            full: false
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -48,7 +52,6 @@ jobs:
           minimum_release_age: 2d
           install_args: ${{ matrix.install_args }}
           cache: true
-          cache_save: ${{ matrix.full }}
           cache_key: "{{cache_key_prefix}}-{{platform}}-{{#if version}}{{version}}-{{/if}}p{{cache_period}}-${{ hashFiles('mise.lock') }}"
       - name: Download Go modules
         run: go mod download

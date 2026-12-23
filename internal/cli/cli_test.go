@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/fmind/supagents/v3/internal/cli"
 )
@@ -25,6 +26,11 @@ func TestBareVersionAndHelp(t *testing.T) { //nolint:paralleltest // runInDir ca
 	code, out, errOut := runInDir(t, dir)
 	if code != 2 || errOut == "" || out != "" {
 		t.Fatalf("bare got code=%d out=%q err=%q", code, out, errOut)
+	}
+	for _, want := range []string{"build", "check", "clean", "init", "list"} {
+		if !strings.Contains(errOut, want) {
+			t.Fatalf("bare stderr help missing %q:\n%s", want, errOut)
+		}
 	}
 	code, out, errOut = runInDir(t, dir, "--version")
 	if code != 0 || strings.TrimSpace(out) != "supagents 3.0.0" || errOut != "" {
@@ -57,6 +63,10 @@ func TestUnknownCommandAndFlagConflicts(t *testing.T) { //nolint:paralleltest //
 	code, _, _ = runInDir(t, dir, "init", "ok", "--project", "-t", "TYPO")
 	if code != 2 {
 		t.Fatalf("unknown target got code=%d, want 2", code)
+	}
+	code, out, errOut := runInDir(t, dir, "list", "--version", "--project")
+	if code != 2 || out != "" || errOut == "" {
+		t.Fatalf("subcommand --version got code=%d out=%q err=%q, want code=2", code, out, errOut)
 	}
 }
 
@@ -123,6 +133,8 @@ func TestJSONWorkflowAcrossCommands(t *testing.T) { //nolint:paralleltest // run
 func TestAutoGlobalCleanRequiresConsent(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	work := t.TempDir()
 
 	srcDir := filepath.Join(home, ".agents", "supagents")
@@ -188,9 +200,9 @@ func TestSignalExitCodesAndEmptyDiffJSON(t *testing.T) {
 
 func TestSanitizeDiffForTTY(t *testing.T) {
 	t.Parallel()
-	in := "+ok\n+\x1b[1A\x1b[2Keval\t\x07\u2028"
+	in := "+ok\n+\x1b[1A\x1b[2Keval\t\x07\u2028\u202e\u2066\u2069\u061c\u200e\u200f"
 	got := cli.SanitizeDiffForTTY(in)
-	want := `+ok` + "\n" + `+\x1b[1A\x1b[2Keval` + "\t" + `\u0007\u2028`
+	want := `+ok` + "\n" + `+\x1b[1A\x1b[2Keval` + "\t" + `\u0007\u2028\u202E\u2066\u2069\u061C\u200E\u200F`
 	if got != want {
 		t.Fatalf("SanitizeDiffForTTY = %q, want %q", got, want)
 	}
@@ -218,14 +230,86 @@ func TestUnexpectedPositionalArgsRejected(t *testing.T) { //nolint:paralleltest 
 
 func TestSanitizeTTYText(t *testing.T) {
 	t.Parallel()
-	in := "café \x1b[31m\r\n\t\x07\x7f\u0085\u2028\u2029"
+	in := "café \x1b[31m\r\n\t\x07\x7f\u0085\u2028\u2029\u061c\u200e\u200f\u202a\u202e\u2066\u2069"
 	got := cli.SanitizeTTYText(in)
-	want := `café \x1b[31m\u000D\u000A\u0009\u0007\u007F\u0085\u2028\u2029`
+	want := `café \x1b[31m\u000D\u000A\u0009\u0007\u007F\u0085\u2028\u2029\u061C\u200E\u200F\u202A\u202E\u2066\u2069`
 	if got != want {
 		t.Fatalf("SanitizeTTYText = %q, want %q", got, want)
 	}
 	if plain := cli.SanitizeTTYText("plain-agent_01.md"); plain != "plain-agent_01.md" {
 		t.Fatalf("SanitizeTTYText altered plain text: %q", plain)
+	}
+}
+
+func TestEmitJSONEscapesControlsAndTableRuneAlignment(t *testing.T) { //nolint:paralleltest // runInDir calls t.Chdir
+	dir := t.TempDir()
+	srcDir := filepath.Join(dir, ".agents", "supagents")
+	if err := os.MkdirAll(srcDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Raw C1, DEL, and bidi runes in the agent body flow verbatim into --diff --json.
+	dirtyBody := "Body \u009b2J \u202espoof \x7fend."
+	src := "---\nname: agent\nCLAUDE: {}\n---\n" + dirtyBody + "\n"
+	if err := os.WriteFile(filepath.Join(srcDir, "agent.md"), []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := runInDir(t, dir, "build", "--project", "--diff", "--json")
+	if code != 0 {
+		t.Fatalf("build --diff --json exited %d: %s", code, errOut)
+	}
+	for _, raw := range []string{"\u009b", "\u202e", "\x7f"} {
+		if strings.Contains(out, raw) {
+			t.Fatalf("raw control %q leaked into JSON output: %q", raw, out)
+		}
+	}
+	var payload struct {
+		Diffs map[string]string `json:"diffs"`
+	}
+	if err := json.Unmarshal([]byte(out), &payload); err != nil {
+		t.Fatalf("invalid JSON after control escaping: %v\n%s", err, out)
+	}
+	foundBody := false
+	for _, d := range payload.Diffs {
+		if strings.Contains(d, dirtyBody) {
+			foundBody = true
+		}
+	}
+	if !foundBody {
+		t.Fatalf("decoded diff lost original body text: %+v", payload.Diffs)
+	}
+
+	// Non-ASCII target name must align columns by rune count, not byte length.
+	cfgPath := filepath.Join(dir, "cfg.yaml")
+	cfgYAML := "targets:\n  CAFÉ:\n    global_path: ~/.cafe/agents\n    project_path: .cafe/agents\n"
+	if err := os.WriteFile(cfgPath, []byte(cfgYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srcUTF8 := "---\nname: agent\nCLAUDE: {}\nCAFÉ: {}\n---\nBody.\n"
+	if err := os.WriteFile(filepath.Join(srcDir, "agent.md"), []byte(srcUTF8), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, tableOut, errOut := runInDir(t, dir, "list", "--project", "--config", cfgPath, "--no-color")
+	if code != 0 {
+		t.Fatalf("list exited %d: %s", code, errOut)
+	}
+	lines := strings.Split(strings.TrimSpace(tableOut), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("expected 3 table lines, got %d:\n%s", len(lines), tableOut)
+	}
+	headerIdx := strings.Index(lines[0], "OUTPUT")
+	if headerIdx < 0 {
+		t.Fatalf("header missing OUTPUT column: %q", lines[0])
+	}
+	headerCol := utf8.RuneCountInString(lines[0][:headerIdx])
+	for i := 1; i < len(lines); i++ {
+		idx := strings.Index(lines[i], dir)
+		if idx < 0 {
+			t.Fatalf("row %d missing path %q: %q", i, dir, lines[i])
+		}
+		gotCol := utf8.RuneCountInString(lines[i][:idx])
+		if gotCol != headerCol {
+			t.Fatalf("row %d OUTPUT column at rune %d, want %d:\n%s", i, gotCol, headerCol, tableOut)
+		}
 	}
 }
 

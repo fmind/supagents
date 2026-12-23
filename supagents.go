@@ -185,7 +185,11 @@ func checkOutputDirective(
 		return fmt.Sprintf("target %q output path resolves outside %s (%s)", tname, scopeDir, targetDir)
 	}
 	if scope == ScopeProject && !cfg.IsExplicitProject(tname) {
-		if link, err := fsutil.FindSymlinkUnder(targetDir, scopeDir); err == nil && link != "" {
+		link, err := fsutil.FindSymlinkUnder(targetDir, scopeDir)
+		if err != nil {
+			return fmt.Sprintf("%s: invalid output path: %v", tname, err)
+		}
+		if link != "" {
 			return fmt.Sprintf("target %q refuses symlinked output directory: %s", tname, link)
 		}
 	}

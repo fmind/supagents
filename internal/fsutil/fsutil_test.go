@@ -14,6 +14,7 @@ import (
 func TestExpandUser(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 
 	got, err := fsutil.ExpandUser("~")
 	if err != nil || got != home {
@@ -23,6 +24,12 @@ func TestExpandUser(t *testing.T) {
 	want := filepath.Join(home, "sub", "file.md")
 	if err != nil || got != want {
 		t.Fatalf("ExpandUser(~/sub/file.md) = (%q, %v), want (%q, nil)", got, err, want)
+	}
+	if runtime.GOOS == "windows" {
+		gotWin, errWin := fsutil.ExpandUser(`~\sub\file.md`)
+		if errWin != nil || gotWin != want {
+			t.Fatalf(`ExpandUser(~\sub\file.md) = (%q, %v), want (%q, nil)`, gotWin, errWin, want)
+		}
 	}
 	if _, err := fsutil.ExpandUser("~supagents-nonexistent-user/a"); err == nil {
 		t.Fatal("expected error for ~otheruser")
@@ -47,6 +54,13 @@ func TestHasControlChars(t *testing.T) {
 		{"a\u0085b", true},
 		{"a\u2028b", true},
 		{"a\u2029b", true},
+		{"a\u061cb", true},
+		{"a\u200eb", true},
+		{"a\u200fb", true},
+		{"a\u202ab", true},
+		{"a\u202eb", true},
+		{"a\u2066b", true},
+		{"a\u2069b", true},
 	}
 	for _, tc := range cases {
 		if got := fsutil.HasControlChars(tc.in); got != tc.want {
@@ -69,6 +83,9 @@ func TestReadRegularUTF8(t *testing.T) {
 
 	link := filepath.Join(dir, "link.md")
 	if err := os.Symlink(reg, link); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlinks unavailable on Windows: %v", err)
+		}
 		t.Fatal(err)
 	}
 	if _, err := fsutil.ReadRegularUTF8(link, false); !errors.Is(err, fsutil.ErrSymlink) {
@@ -139,6 +156,9 @@ func TestCheckParentDirs(t *testing.T) {
 	}
 	broken := filepath.Join(dir, "broken")
 	if err := os.Symlink(filepath.Join(dir, "missing"), broken); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlinks unavailable on Windows: %v", err)
+		}
 		t.Fatal(err)
 	}
 	if err := fsutil.CheckParentDirs(filepath.Join(broken, "child")); err == nil || !strings.Contains(err.Error(), "broken symlink") {

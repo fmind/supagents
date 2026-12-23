@@ -3,6 +3,7 @@ package supagents_test
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -114,9 +115,7 @@ func TestLoadConfigDefaultBrokenSymlink(t *testing.T) {
 	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(xdg, "missing.yaml"), filepath.Join(cfgDir, "config.yaml")); err != nil {
-		t.Fatal(err)
-	}
+	symlinkOrSkip(t, filepath.Join(xdg, "missing.yaml"), filepath.Join(cfgDir, "config.yaml"))
 	if _, err := supagents.LoadConfig(""); err == nil || !strings.Contains(err.Error(), "not a regular file") {
 		t.Fatalf("expected non-regular config error, got %v", err)
 	}
@@ -141,9 +140,7 @@ func TestDetectScope(t *testing.T) {
 		t.Fatalf(".agents without supagents scope = %q, want global", got)
 	}
 	sup := filepath.Join(agents, "supagents")
-	if err := os.Symlink(filepath.Join(dir, "missing"), sup); err != nil {
-		t.Fatal(err)
-	}
+	symlinkOrSkip(t, filepath.Join(dir, "missing"), sup)
 	if got := supagents.DetectScope(dir); got != supagents.ScopeProject {
 		t.Fatalf("broken symlink scope = %q, want project", got)
 	}
@@ -156,13 +153,14 @@ func TestDetectScopeFailClosed(t *testing.T) {
 	if err := os.WriteFile(regularFile, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(regularFile, filepath.Join(dir, ".agents")); err != nil {
-		t.Fatal(err)
-	}
+	symlinkOrSkip(t, regularFile, filepath.Join(dir, ".agents"))
 	if got := supagents.DetectScope(dir); got != supagents.ScopeProject {
 		t.Fatalf("symlink to regular file .agents scope = %q, want project", got)
 	}
 
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not enforce POSIX 0o000 directory permissions")
+	}
 	if os.Geteuid() == 0 {
 		t.Skip("root bypasses directory mode 0o000 permissions")
 	}
@@ -180,6 +178,7 @@ func TestDetectScopeFailClosed(t *testing.T) {
 func TestOutputDirLazyHomeExpansion(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	tc := supagents.TargetConfig{GlobalPath: "~/.foo", ProjectPath: ".foo"}
 	got, err := supagents.OutputDir(tc, supagents.ScopeGlobal, t.TempDir())
 	if err != nil || got != filepath.Join(home, ".foo") {

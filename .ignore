@@ -2,3 +2,5 @@
 
 # Low-value search targets for editor search (ripgrep/fd).
 *.lock
+*.min.*
+go.sum

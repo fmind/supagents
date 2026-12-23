@@ -35,13 +35,25 @@ mindmap
 
 ## Prerequisites
 
-Requires Go 1.27+ to build from source, or a prebuilt static Linux or macOS binary (`amd64` or `arm64`).
+Requires Go 1.27+ to build from source, or a prebuilt static Linux, macOS, or Windows binary (`amd64` or `arm64`).
 
 ## Installation
 
-Install with Go or download a static archive with `checksums.txt` from [GitHub Releases](https://github.com/fmind/supagents/releases/latest):
+Install with [Homebrew](https://brew.sh/) (macOS / Linux) or [Scoop](https://scoop.sh/) (Windows):
 
 ```bash
+# macOS / Linux
+brew install fmind/tap/supagents
+
+# Windows
+scoop bucket add fmind https://github.com/fmind/scoop-bucket
+scoop install fmind/supagents
+```
+
+Or use `mise`, `go install`, or a static archive with `checksums.txt` from [GitHub Releases](https://github.com/fmind/supagents/releases/latest):
+
+```bash
+mise use -g github:fmind/supagents
 go install github.com/fmind/supagents/v3/cmd/supagents@latest
 ```
 
@@ -206,7 +218,7 @@ To run strict builds automatically before commits, add this hook to `.pre-commit
 ```yaml
 repos:
   - repo: https://github.com/fmind/supagents
-    rev: v3.0.0
+    rev: v3.0.1
     hooks:
       - id: supagents-build
 ```

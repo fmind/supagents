@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	supagents "github.com/fmind/supagents/v3"
 )
@@ -158,10 +159,22 @@ func formatProbeError(timedOut bool, err error) string {
 		return fmt.Sprintf("exit status %d", exitErr.ExitCode())
 	}
 	msg := strings.TrimSpace(err.Error())
-	if len(msg) > 120 {
-		msg = msg[:120]
+	if utf8.RuneCountInString(msg) > 120 {
+		msg = string([]rune(msg)[:120])
 	}
 	return msg
+}
+
+func withHomeEnv(base []string, home string) []string {
+	env := make([]string, 0, len(base)+2)
+	for _, kv := range base {
+		k, _, ok := strings.Cut(kv, "=")
+		if ok && (strings.EqualFold(k, "HOME") || strings.EqualFold(k, "USERPROFILE")) {
+			continue
+		}
+		env = append(env, kv)
+	}
+	return append(env, "HOME="+home, "USERPROFILE="+home)
 }
 
 func probeHost(ctx context.Context, spec hostSpec, cmdPath, project, probeHome string, rec *Record) bool {
@@ -182,7 +195,7 @@ func probeHost(ctx context.Context, spec hostSpec, cmdPath, project, probeHome s
 	}
 	var env []string
 	if spec.Target == "AGY" {
-		env = append(os.Environ(), "HOME="+probeHome)
+		env = withHomeEnv(os.Environ(), probeHome)
 	}
 	discOut, discErr, timedOut, err := runBounded(ctx, cmdPath, spec.Discovery, project, env)
 	if err != nil {

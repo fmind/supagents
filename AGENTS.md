@@ -14,11 +14,14 @@ Generated living specs under `claims/` are committed contracts verified by `mise
 
 ## Commands
 
+- **Install**: `mise run install`
 - **Format**: `mise run format`
 - **Test**: `mise run test`
 - **Focused test**: `TZ=UTC go test -race -count=1 -run TestName ./...`
 - **Regenerate claims**: `mise run claims`
 - **Full gate**: `mise run all`
+- **Vulnerability scan**: `mise run vuln`
+- **Host probe**: `mise run hosts`
 - **Targets and releases**: Follow [harnesses](.agents/skills/harnesses/SKILL.md) and [release](.agents/skills/release/SKILL.md).
 
 ## Layout

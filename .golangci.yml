@@ -9,18 +9,20 @@ run:
   allow-parallel-runners: true
 formatters:
   enable:
+    - gci
     - gofumpt
     - goimports
   settings:
+    gci:
+      sections:
+        - standard
+        - default
+        - localmodule
     gofumpt:
-      module-path: github.com/fmind/supagents/v3
       extra:
         group-params: true
         clothe-returns: true
         balance-calls: true
-    goimports:
-      local-prefixes:
-        - github.com/fmind/supagents/v3
 linters:
   default: standard
   enable:
@@ -74,16 +76,13 @@ linters:
     - reassign
     - recvcheck
     - revive
-    - rowserrcheck
     - sloglint
     - spancheck
-    - sqlclosecheck
     - testableexamples
     - thelper
     - tparallel
     - unconvert
     - unparam
-    - unqueryvet
     - usestdlibvars
     - usetesting
     - wastedassign
@@ -98,6 +97,10 @@ linters:
           - gocognit
           - gosec
           - nestif
+      - path: (^|/)internal/
+        text: "^(exported|package-comments):"
+        linters:
+          - revive
   settings:
     errcheck:
       check-type-assertions: true

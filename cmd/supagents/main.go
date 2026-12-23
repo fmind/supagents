@@ -13,7 +13,7 @@ import (
 	"github.com/fmind/supagents/v3/internal/cli"
 )
 
-const fallbackVersion = "3.0.0"
+const fallbackVersion = "dev"
 
 // version is overridden at release build time via -X main.version={{.Version}}.
 var version string

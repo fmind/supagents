@@ -3,6 +3,7 @@ package sources_test
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -71,6 +72,9 @@ func TestCollectCyclesAndSymlinkPartialRejected(t *testing.T) {
 	dir2 := t.TempDir()
 	realP := writeFile(t, dir2, "outside.md", "---\nCLAUDE: {}\n---\nBody.\n")
 	if err := os.Symlink(realP, filepath.Join(dir2, "_link.md")); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlinks unavailable on Windows: %v", err)
+		}
 		t.Fatal(err)
 	}
 	_, _, errs2 := sources.Collect(dir2, dir2, true, testTargets, true)
@@ -128,6 +132,9 @@ func TestCollectSymlinkedWorkspacePartials(t *testing.T) {
 
 	linkRoot := filepath.Join(base, "link")
 	if err := os.Symlink(realRoot, linkRoot); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlinks unavailable on Windows: %v", err)
+		}
 		t.Fatal(err)
 	}
 	linkSrc := filepath.Join(linkRoot, ".agents", "supagents")

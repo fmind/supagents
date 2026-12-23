@@ -26,6 +26,7 @@ jobs:
     needs: ci
     runs-on: ubuntu-26.04
     timeout-minutes: 20
+    environment: release
     permissions:
       contents: write # publish GitHub Release artifacts and checksums
       id-token: write # GitHub artifact provenance attestation (actions/attest)
@@ -61,6 +62,44 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: gh release edit "$TAG" --draft=false --verify-tag
+      - name: Publish Homebrew cask
+        if: ${{ !contains(github.ref_name, '-') }}
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          repo="fmind/homebrew-tap"
+          path="Casks/supagents.rb"
+          file="dist/homebrew/${path}"
+          args=(-X PUT -f "message=chore(supagents): update to ${TAG}" -f "content=$(base64 -w 0 "$file")")
+          if sha="$(gh api "repos/${repo}/contents/${path}" --jq '.sha' 2>/dev/null)"; then
+            if [ "$sha" = "$(git hash-object "$file")" ]; then
+              echo "${repo}:${path} already up to date"
+              exit 0
+            fi
+            args+=(-f "sha=${sha}")
+          fi
+          gh api "repos/${repo}/contents/${path}" "${args[@]}" --jq '.commit.sha'
+      - name: Publish Scoop manifest
+        if: ${{ !contains(github.ref_name, '-') }}
+        env:
+          GH_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          repo="fmind/scoop-bucket"
+          path="bucket/supagents.json"
+          file="dist/scoop/${path}"
+          args=(-X PUT -f "message=chore(supagents): update to ${TAG}" -f "content=$(base64 -w 0 "$file")")
+          if sha="$(gh api "repos/${repo}/contents/${path}" --jq '.sha' 2>/dev/null)"; then
+            if [ "$sha" = "$(git hash-object "$file")" ]; then
+              echo "${repo}:${path} already up to date"
+              exit 0
+            fi
+            args+=(-f "sha=${sha}")
+          fi
+          gh api "repos/${repo}/contents/${path}" "${args[@]}" --jq '.commit.sha'
       - name: Warm Go module proxy
         env:
           GOPROXY: https://proxy.golang.org

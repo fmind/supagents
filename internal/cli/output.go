@@ -9,8 +9,10 @@ import (
 	"os"
 	"strings"
 	"syscall"
+	"unicode/utf8"
 
 	supagents "github.com/fmind/supagents/v3"
+	"github.com/fmind/supagents/v3/internal/fsutil"
 )
 
 var ansiCodes = map[string]string{
@@ -74,14 +76,36 @@ func writeOut(w io.Writer, s string) error {
 	return err
 }
 
+func escapeJSONControls(raw []byte) []byte {
+	var b strings.Builder
+	b.Grow(len(raw))
+	for i := 0; i < len(raw); {
+		r, size := utf8.DecodeRune(raw[i:])
+		if r != '\n' && fsutil.IsControlRune(r) {
+			fmt.Fprintf(&b, `\u%04x`, r)
+			i += size
+			continue
+		}
+		b.Write(raw[i : i+size])
+		i += size
+	}
+	return []byte(b.String())
+}
+
 func emitJSON(w io.Writer, payload any) error {
-	var err error
+	var (
+		raw []byte
+		err error
+	)
 	if isFileTTY(w) {
-		err = json.MarshalWrite(w, payload, jsontext.WithIndent("  "))
+		raw, err = json.Marshal(payload, jsontext.WithIndent("  "))
 	} else {
-		err = json.MarshalWrite(w, payload)
+		raw, err = json.Marshal(payload)
 	}
 	if err != nil {
+		return err
+	}
+	if _, err := w.Write(escapeJSONControls(raw)); err != nil {
 		if errors.Is(err, syscall.EPIPE) {
 			return nil
 		}
@@ -93,11 +117,11 @@ func emitJSON(w io.Writer, payload any) error {
 func writeTable(w io.Writer, headers []string, rows [][]string, toneFn func(row, col int, cell string) string, noColor bool) error {
 	widths := make([]int, len(headers))
 	for i, h := range headers {
-		widths[i] = len(ttyText(w, h))
+		widths[i] = utf8.RuneCountInString(ttyText(w, h))
 	}
 	for _, row := range rows {
 		for i, cell := range row {
-			if n := len(ttyText(w, cell)); n > widths[i] {
+			if n := utf8.RuneCountInString(ttyText(w, cell)); n > widths[i] {
 				widths[i] = n
 			}
 		}
@@ -109,7 +133,7 @@ func writeTable(w io.Writer, headers []string, rows [][]string, toneFn func(row,
 		if col == last {
 			return styled
 		}
-		return styled + strings.Repeat(" ", max(0, widths[col]-len(safe)))
+		return styled + strings.Repeat(" ", max(0, widths[col]-utf8.RuneCountInString(safe)))
 	}
 
 	var b strings.Builder
@@ -234,8 +258,8 @@ func buildJSONPayload(
 	return payload
 }
 
-// SanitizeTTYText escapes all C0/C1 control characters (including \r, \n, \t, and ESC)
-// and Unicode line separators so untrusted filenames or messages cannot spoof terminal output.
+// SanitizeTTYText escapes C0/C1 control characters (including \r, \n, \t, and ESC),
+// Unicode line separators, and bidi spoofing runes so untrusted text cannot spoof terminal output.
 func SanitizeTTYText(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
@@ -243,7 +267,7 @@ func SanitizeTTYText(s string) string {
 		switch {
 		case r == 0x1b:
 			b.WriteString(`\x1b`)
-		case r < 0x20 || (r >= 0x7f && r <= 0x9f) || r == '\u2028' || r == '\u2029':
+		case fsutil.IsControlRune(r):
 			_, _ = fmt.Fprintf(&b, `\u%04X`, r)
 		default:
 			b.WriteRune(r)
@@ -259,8 +283,8 @@ func ttyText(w io.Writer, s string) string {
 	return s
 }
 
-// SanitizeDiffForTTY escapes C0/C1 control characters (other than \n and \t)
-// and Unicode line separators so untrusted diffs cannot spoof terminal output.
+// SanitizeDiffForTTY escapes C0/C1 control characters (other than \n and \t),
+// Unicode line separators, and bidi spoofing runes so untrusted diffs cannot spoof terminal output.
 func SanitizeDiffForTTY(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
@@ -270,7 +294,7 @@ func SanitizeDiffForTTY(s string) string {
 			b.WriteRune(r)
 		case r == 0x1b:
 			b.WriteString(`\x1b`)
-		case r < 0x20 || (r >= 0x7f && r <= 0x9f) || r == '\u2028' || r == '\u2029':
+		case fsutil.IsControlRune(r):
 			_, _ = fmt.Fprintf(&b, `\u%04X`, r)
 		default:
 			b.WriteRune(r)

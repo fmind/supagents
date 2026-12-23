@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/pelletier/go-toml/v2"
@@ -107,7 +106,7 @@ func TestInvalidCodexAndUnownedOutputsFailClosed(t *testing.T) {
 		case "directory":
 			_ = os.Mkdir(out, 0o700)
 		case "symlink":
-			_ = os.Symlink(src, out)
+			symlinkOrSkip(t, src, out)
 		}
 		res := supagents.Build(supagents.Options{Scope: supagents.ScopeProject, CWD: cwd})
 		if len(res.FatalErrors) == 0 || len(res.Written) != 0 {
@@ -123,7 +122,7 @@ func TestSymlinkFIFOAndProtectedOutputRefused(t *testing.T) {
 	}
 	cwd := t.TempDir()
 	fifo := filepath.Join(cwd, "pipe.md")
-	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+	if err := makeFIFO(fifo, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	srcDir := filepath.Join(cwd, ".agents", "supagents")
@@ -215,7 +214,7 @@ func TestInitSourceDefaultsAndSymlinkRefusal(t *testing.T) {
 	linkDir := t.TempDir()
 	outside := filepath.Join(linkDir, "outside.md")
 	_ = os.WriteFile(outside, []byte("keep"), 0o600)
-	_ = os.Symlink(outside, filepath.Join(linkDir, "reviewer.md"))
+	symlinkOrSkip(t, outside, filepath.Join(linkDir, "reviewer.md"))
 	bad := supagents.InitSource(supagents.InitOptions{
 		Stem:      "reviewer",
 		Scope:     supagents.ScopeProject,
@@ -268,7 +267,7 @@ func TestDirectNonRegularSourcesFailClosed(t *testing.T) {
 	if err := os.MkdirAll(srcFIFO, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := syscall.Mkfifo(filepath.Join(srcFIFO, "pipe.md"), 0o600); err != nil {
+	if err := makeFIFO(filepath.Join(srcFIFO, "pipe.md"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	resFIFO := supagents.Build(supagents.Options{Scope: supagents.ScopeProject, CWD: cwdFIFO})

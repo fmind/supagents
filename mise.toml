@@ -6,7 +6,7 @@ min_version = "2026.12.12"
 
 [settings]
 lockfile = true
-lockfile_platforms = ["linux-arm64", "linux-x64", "macos-arm64"]
+lockfile_platforms = ["linux-arm64", "linux-x64", "macos-arm64", "windows-x64"]
 locked_require_checksum = true
 # 48h supply-chain cooldown; temporarily set "0d" only when patching a fresh CVE.
 minimum_release_age = "2d"
@@ -26,16 +26,17 @@ govulncheck_version = "v1.11.0"
 GOTOOLCHAIN = "local"
 
 [tools]
-arbitre = "3.0.0"
-betterleaks = "2.0.3"
-dprint = "0.67.1"
+arbitre = { version = "3.1.0", os = ["linux", "macos"] }
+betterleaks = { version = "2.0.3", os = ["linux", "macos"] }
+dprint = { version = "0.67.1", os = ["linux", "macos"] }
 go = "1.27.5"
-golangci-lint = "2.16.0"
-goreleaser = "2.20.6"
+golangci-lint = { version = "2.16.0", os = ["linux", "macos"] }
+goreleaser = { version = "2.20.6", os = ["linux", "macos"] }
 gotestsum = "1.13.0"
-lefthook = "2.3.3"
+lefthook = { version = "2.3.3", os = ["linux", "macos"] }
+lychee = { version = "0.24.2", os = ["linux", "macos"] }
 # Used implicitly by arbitre (check) to lint workflow run: scripts.
-shellcheck = "0.12.0"
+shellcheck = { version = "0.12.0", os = ["linux", "macos"] }
 
 [tasks.all]
 description = "Run check, test, and build"
@@ -53,7 +54,6 @@ run = [
   "golangci-lint config verify",
   "golangci-lint fmt --diff",
   "golangci-lint run ./...",
-  "go fix -diff ./...",
   "go mod tidy -diff",
   "go mod verify",
   "goreleaser check",
@@ -61,15 +61,11 @@ run = [
   "mise tasks validate",
   "lefthook validate",
   "dprint check",
+  "lychee --offline --include-fragments --no-progress --extensions md .",
   "arbitre --strict-exit",
   "betterleaks config check --config .betterleaks.toml",
   "betterleaks fs . --config .betterleaks.toml --redact=100 --no-banner",
 ]
-
-[tasks."check:mermaid"]
-description = "Validate Mermaid diagrams in README.md (strict v13)"
-# Uses workstation-installed check_mermaid.py and global npm:mermaid; pin node + npm:mermaid and vendor the script to gate CI.
-run = "python3 -I ~/.agents/skills/diagrams-as-code/references/mermaid/scripts/check_mermaid.py --strict-warnings README.md"
 
 [tasks.claims]
 description = "Regenerate dogfood living specifications under claims/"

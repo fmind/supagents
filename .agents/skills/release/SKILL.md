@@ -11,18 +11,18 @@ The `cd.yml` workflow gates every version tag on `ci.yml`, verifies `plugin.json
 
 ## Workflow
 
-### 1. Bump version in lockstep
+### 1. Bump plugin manifest version
 
 - Set `version` to `X.Y.Z` in [plugin.json](../../../plugin.json).
-- Update the `fallbackVersion` constant in [main.go](../../../cmd/supagents/main.go).
 
 ### 2. Qualify locally
 
-- Run the manifest version check, full gate, host probe, and GoReleaser snapshot build before committing.
+- Run the manifest version check, full gate, vulnerability scan, host probe, and GoReleaser snapshot build before committing.
 
 ```bash
 SUPAGENTS_RELEASE_TAG="vX.Y.Z" go test -count=1 -run '^TestPluginManifests$' .
 mise run all
+mise run vuln
 mise run hosts
 goreleaser release --snapshot --clean
 mise run clean
@@ -41,6 +41,7 @@ git push origin "refs/tags/vX.Y.Z"
 ### 4. Verify publication
 
 - Confirm GitHub Release assets and `checksums.txt` are published.
+- Confirm `Casks/supagents.rb` is updated in `fmind/homebrew-tap` and `bucket/supagents.json` in `fmind/scoop-bucket` (requires `HOMEBREW_TAP_TOKEN` and `SCOOP_BUCKET_TOKEN` in the `release` GitHub environment).
 - Verify provenance with `gh attestation verify` and test installation via `go install github.com/fmind/supagents/v3/cmd/supagents@vX.Y.Z`.
 
 ## Gotchas

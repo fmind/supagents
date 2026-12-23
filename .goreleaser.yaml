@@ -13,6 +13,7 @@ builds:
     goos:
       - linux
       - darwin
+      - windows
     goarch:
       - amd64
       - arm64
@@ -21,6 +22,10 @@ builds:
 archives:
   - formats:
       - tar.gz
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     builds_info:
       owner: root
@@ -51,3 +56,25 @@ changelog:
 release:
   prerelease: auto
   replace_existing_draft: true
+homebrew_casks:
+  - name: supagents
+    binaries:
+      - supagents
+    repository:
+      owner: fmind
+      name: homebrew-tap
+    directory: Casks
+    homepage: "https://github.com/fmind/supagents"
+    description: "Compile shared Markdown subagent roles across AI coding tools"
+    license: MIT
+    skip_upload: true
+scoops:
+  - name: supagents
+    repository:
+      owner: fmind
+      name: scoop-bucket
+    directory: bucket
+    homepage: "https://github.com/fmind/supagents"
+    description: "Compile shared Markdown subagent roles across AI coding tools"
+    license: MIT
+    skip_upload: true

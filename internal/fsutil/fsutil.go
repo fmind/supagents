@@ -31,10 +31,11 @@ var (
 	ErrFileTooLarge = errors.New("file exceeds maximum size")
 )
 
-// ExpandUser expands a leading "~" or "~/" using os.UserHomeDir.
+// ExpandUser expands a leading "~", "~/", or (on Windows) "~\" using os.UserHomeDir.
 // Explicit "~otheruser" prefixes are rejected with an error.
 func ExpandUser(path string) (string, error) {
-	if path != "~" && !strings.HasPrefix(path, "~/") {
+	isHomePrefix := strings.HasPrefix(path, "~/") || (filepath.Separator == '\\' && strings.HasPrefix(path, `~\`))
+	if path != "~" && !isHomePrefix {
 		if strings.HasPrefix(path, "~") {
 			return "", fmt.Errorf("cannot expand user home in %q", path)
 		}
@@ -47,13 +48,22 @@ func ExpandUser(path string) (string, error) {
 	if path == "~" {
 		return home, nil
 	}
-	return filepath.Join(home, path[2:]), nil
+	return filepath.Join(home, filepath.FromSlash(path[2:])), nil
 }
 
-// HasControlChars reports whether s contains ASCII C0/C1 controls or Unicode line separators.
+// IsControlRune reports whether r is a C0/C1 control, DEL, Unicode line separator,
+// or Unicode bidirectional spoofing rune.
+func IsControlRune(r rune) bool {
+	if r < 0x20 || (r >= 0x7F && r <= 0x9F) || r == '\u2028' || r == '\u2029' {
+		return true
+	}
+	return r == '\u061c' || r == '\u200e' || r == '\u200f' || (r >= '\u202a' && r <= '\u202e') || (r >= '\u2066' && r <= '\u2069')
+}
+
+// HasControlChars reports whether s contains disallowed control, line-separator, or bidi runes.
 func HasControlChars(s string) bool {
 	for _, r := range s {
-		if r < 0x20 || (r >= 0x7F && r <= 0x9F) || r == '\u2028' || r == '\u2029' {
+		if IsControlRune(r) {
 			return true
 		}
 	}
@@ -87,15 +97,8 @@ func readFileChecked(f *os.File, path string) (string, error) {
 // ReadRegularUTF8 opens path without blocking, rejects non-regular files (and symlinks
 // when followSymlinks is false), enforces MaxFileBytes, and validates UTF-8 decoding.
 func ReadRegularUTF8(path string, followSymlinks bool) (string, error) {
-	flags := syscall.O_RDONLY | syscall.O_NONBLOCK
-	if !followSymlinks {
-		flags |= syscall.O_NOFOLLOW
-	}
-	f, err := os.OpenFile(path, flags, 0) //nolint:gosec // callers confine paths before reading regular files
+	f, err := openRegularRead(path, followSymlinks)
 	if err != nil {
-		if !followSymlinks && errors.Is(err, syscall.ELOOP) {
-			return "", fmt.Errorf("%w: %s", ErrSymlink, path)
-		}
 		return "", err
 	}
 	defer func() { _ = f.Close() }()
@@ -103,20 +106,8 @@ func ReadRegularUTF8(path string, followSymlinks bool) (string, error) {
 }
 
 func readRegularUTF8Root(root *os.Root, rel, displayPath string, followSymlinks bool) (string, error) {
-	if !followSymlinks {
-		if info, lerr := root.Lstat(rel); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
-			return "", fmt.Errorf("%w: %s", ErrSymlink, displayPath)
-		}
-	}
-	flags := syscall.O_RDONLY | syscall.O_NONBLOCK
-	if !followSymlinks {
-		flags |= syscall.O_NOFOLLOW
-	}
-	f, err := root.OpenFile(rel, flags, 0)
+	f, err := openRegularReadRoot(root, rel, displayPath, followSymlinks)
 	if err != nil {
-		if !followSymlinks && errors.Is(err, syscall.ELOOP) {
-			return "", fmt.Errorf("%w: %s", ErrSymlink, displayPath)
-		}
 		return "", err
 	}
 	defer func() { _ = f.Close() }()
@@ -191,13 +182,13 @@ const maxSymlinkHops = 40
 // or symlink targets do not yet exist. Components are walked left-to-right so
 // ".." is evaluated against the physical directory after preceding symlinks.
 func ResolvePath(path string) (string, error) {
-	abs := path
+	abs := filepath.FromSlash(path)
 	if !filepath.IsAbs(abs) {
 		wd, err := os.Getwd()
 		if err != nil {
 			return "", err
 		}
-		abs = wd + string(filepath.Separator) + path
+		abs = wd + string(filepath.Separator) + abs
 	}
 	cur := rootPrefix(abs)
 	queue := splitAbsParts(abs)
@@ -233,6 +224,7 @@ func ResolvePath(path string) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		target = filepath.FromSlash(target)
 		if filepath.IsAbs(target) {
 			cur = rootPrefix(target)
 		}
@@ -599,6 +591,7 @@ func rootPrefix(abs string) string {
 }
 
 func splitAbsParts(abs string) []string {
+	abs = filepath.FromSlash(abs)
 	vol := filepath.VolumeName(abs)
 	trimmed := strings.TrimPrefix(abs[len(vol):], string(filepath.Separator))
 	if trimmed == "" {

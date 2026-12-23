@@ -171,6 +171,7 @@ func newRootCommand(stdin io.Reader, stdout, stderr io.Writer, version string, u
 		Flags: []cli.Flag{
 			&cli.BoolFlag{
 				Name:  "version",
+				Local: true,
 				Usage: "Show version and exit.",
 			},
 			&cli.BoolFlag{
@@ -191,13 +192,13 @@ func newRootCommand(stdin io.Reader, stdout, stderr io.Writer, version string, u
 			if c.Args().Len() > 0 {
 				return cli.Exit(fmt.Errorf("unknown command: %s", c.Args().First()), exitUsage)
 			}
-			_ = cli.ShowAppHelp(&cli.Command{
-				Name:     c.Name,
-				Usage:    c.Usage,
-				Writer:   stderr,
-				Commands: c.Commands,
-				Flags:    c.Flags,
-			})
+			prevWriter := c.Writer
+			c.Writer = stderr
+			helpErr := cli.ShowAppHelp(c)
+			c.Writer = prevWriter
+			if helpErr != nil {
+				return helpErr
+			}
 			return cli.Exit("", exitUsage)
 		},
 		Description: "Examples:\n  supagents init reviewer --project --target claude --target codex\n  supagents build --project --diff\n  supagents build --project --strict\n  supagents check --project --strict --json\n  supagents clean --project --dry-run\n\nExit codes:\n  0    Success\n  1    Operational error (drift, source/config/I/O error, strict warning, or refused write)\n  2    CLI usage error (invalid flags, unknown --target, or missing subcommand)\n  130  Interrupted (SIGINT)\n  143  Terminated (SIGTERM)",
