@@ -1,13 +1,14 @@
 package frontmatter_test
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 	"go.yaml.in/yaml/v4"
 
-	"github.com/fmind/supagents/v3/internal/frontmatter"
+	"github.com/fmind/supagents/v4/internal/frontmatter"
 )
 
 func TestSplit(t *testing.T) {
@@ -143,4 +144,130 @@ func FuzzSplitFrontmatter(f *testing.F) {
 			t.Fatalf("CR leaked into split output: fm=%q body=%q", fm, body)
 		}
 	})
+}
+
+func TestMappingHelpersCloneMergeAndComputeBody(t *testing.T) {
+	t.Parallel()
+
+	if frontmatter.CloneNode(nil) != nil {
+		t.Fatal("CloneNode(nil) must return nil")
+	}
+	if got := frontmatter.MapIndex(nil, "a"); got != -1 {
+		t.Fatalf("MapIndex(nil) = %d, want -1", got)
+	}
+	if got := frontmatter.MapGet(nil, "a"); got != nil {
+		t.Fatalf("MapGet(nil) = %v, want nil", got)
+	}
+	frontmatter.MapSet(nil, frontmatter.StringNode("a"), frontmatter.StringNode("1"))
+
+	base, err := frontmatter.ParseMapping("a: 1\nb: 2\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	override, err := frontmatter.ParseMapping("b: 20\nc: 30\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged := frontmatter.MergeMappings(base, override)
+	dumped, err := frontmatter.DumpYAML(merged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantYAML := "a: 1\nb: 20\nc: 30\n"
+	if dumped != wantYAML {
+		t.Fatalf("MergeMappings YAML = %q, want %q", dumped, wantYAML)
+	}
+	// Mutating merged must not mutate base (CloneNode independence).
+	frontmatter.MapSet(merged, frontmatter.StringNode("a"), frontmatter.StringNode("mutated"))
+	if got := frontmatter.MapGet(base, "a").Value; got != "1" {
+		t.Fatalf("base mutated through merged: %q", got)
+	}
+
+	b := frontmatter.NewMapBuilder(nil)
+	b.Set(frontmatter.StringNode("x"), frontmatter.StringNode("1"))
+	b.Set(frontmatter.StringNode("x"), frontmatter.StringNode("2"))
+
+	if got, err := frontmatter.DumpYAML(nil); err != nil || got != "" {
+		t.Fatalf("DumpYAML(nil) = (%q, %v)", got, err)
+	}
+	aliasNode := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{
+		frontmatter.StringNode("k"),
+		{Kind: yaml.AliasNode, Value: "a"},
+	}}
+	if _, err := frontmatter.DumpYAML(aliasNode); err == nil || !strings.Contains(err.Error(), "aliases") {
+		t.Fatalf("DumpYAML(alias) = %v, want alias error", err)
+	}
+
+	if got := frontmatter.ComputeBody("head\n\n", "\n\ntail\n"); got != "head\n\ntail" {
+		t.Fatalf("ComputeBody(both) = %q", got)
+	}
+	if got := frontmatter.ComputeBody("", "tail\n"); got != "tail" {
+		t.Fatalf("ComputeBody(empty head) = %q", got)
+	}
+	if got := frontmatter.ComputeBody("head", "\n"); got != "head" {
+		t.Fatalf("ComputeBody(empty tail) = %q", got)
+	}
+
+	nullMap, err := frontmatter.ParseMapping("null\n")
+	if err != nil || len(nullMap.Content) != 0 {
+		t.Fatalf("ParseMapping(null) = (%v, %v)", nullMap, err)
+	}
+	if _, err := frontmatter.ParseMapping("a: 1\n---\nb: 2\n"); err == nil || !strings.Contains(err.Error(), "single YAML document") {
+		t.Fatalf("multi-doc ParseMapping = %v", err)
+	}
+	if _, err := frontmatter.ParseExtends(nil); err == nil {
+		t.Fatal("ParseExtends(nil) should fail")
+	}
+	mapExt, err := frontmatter.ParseMapping("extends:\n  a: 1\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := frontmatter.ParseExtends(frontmatter.MapGet(mapExt, "extends")); err == nil {
+		t.Fatal("ParseExtends(mapping) should fail")
+	}
+	badList, err := frontmatter.ParseMapping("extends: [_ok, 123]\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := frontmatter.ParseExtends(frontmatter.MapGet(badList, "extends")); err == nil {
+		t.Fatal("ParseExtends(non-string item) should fail")
+	}
+
+	var inherited error = &frontmatter.InheritedPartialError{Message: "bad partial"}
+	if inherited.Error() != "bad partial" {
+		t.Fatalf("InheritedPartialError.Error() = %q", inherited.Error())
+	}
+	if pe, ok := errors.AsType[*frontmatter.ParseError](inherited); !ok || pe.Message != "bad partial" {
+		t.Fatalf("InheritedPartialError.Unwrap() did not match *ParseError: %v", pe)
+	}
+}
+
+func TestParseMappingRejectsOversizedAndKeyCollisions(t *testing.T) {
+	t.Parallel()
+
+	oversized := "k: " + strings.Repeat("a", frontmatter.MaxFrontmatterBytes)
+	if _, err := frontmatter.ParseMapping(oversized); err == nil || !strings.Contains(err.Error(), "maximum size") {
+		t.Fatalf("expected oversized frontmatter error, got %v", err)
+	}
+
+	cases := []struct {
+		name string
+		yaml string
+		want string
+	}{
+		{"bool_vs_string", "true: 1\n\"true\": 2\n", "duplicate"},
+		{"bool_case", "true: 1\nTrue: 2\n", "duplicate"},
+		{"int_hex", "1: a\n0x1: b\n", "duplicate"},
+		{"float_vs_int", "1.0: a\n1: b\n", "duplicate"},
+		{"non_scalar_seq_key", "[a, b]: 1\n", "scalars"},
+		{"non_scalar_map_key", "{a: 1}: 2\n", "scalars"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := frontmatter.ParseMapping(tc.yaml); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("ParseMapping(%q) = %v, want substring %q", tc.yaml, err, tc.want)
+			}
+		})
+	}
 }

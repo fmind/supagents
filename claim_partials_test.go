@@ -85,9 +85,7 @@ func TestClaimPartialCycleAndSymlinkFailClosed(t *testing.T) {
 			target := filepath.Join(dir, "shared.md")
 			writeClaimFile(c, target, "---\nCLAUDE: {}\n---\nShared.\n")
 			writeClaimFile(c, filepath.Join(srcDir, "leaf.md"), "---\nextends: _link\n---\nBody.\n")
-			if err := os.Symlink(target, filepath.Join(srcDir, "_link.md")); err != nil {
-				c.Fatal(err)
-			}
+			symlinkOrSkip(c, target, filepath.Join(srcDir, "_link.md"))
 
 			res := runCLI(c, dir, nil, "build", "--project", "--strict")
 			if res.code != 1 || !strings.Contains(res.stderr, "symlinked partial") {

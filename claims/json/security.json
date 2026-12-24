@@ -68,7 +68,12 @@
           "reason": null,
           "records": [],
           "status": "implemented",
-          "steps": []
+          "steps": [
+            {
+              "status": "passed",
+              "title": "Reject absolute OUTPUT dotdot traversal through symlinks"
+            }
+          ]
         }
       ],
       "declared_status": "implemented",

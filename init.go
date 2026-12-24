@@ -5,13 +5,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 
-	"go.yaml.in/yaml/v4"
-
-	"github.com/fmind/supagents/v3/internal/frontmatter"
-	"github.com/fmind/supagents/v3/internal/fsutil"
+	"github.com/fmind/supagents/v4/internal/frontmatter"
+	"github.com/fmind/supagents/v4/internal/fsutil"
 )
 
 // InitResult summarizes a source scaffolding attempt.
@@ -33,40 +30,13 @@ type InitOptions struct {
 	DryRun    bool
 }
 
-func initTargetDefaults(name string) *yaml.Node {
-	m := frontmatter.NewMapping()
-	strPair := func(k, v string) {
-		frontmatter.MapSet(m, frontmatter.StringNode(k), frontmatter.StringNode(v))
+// ValidateSourceName strips an optional trailing .md suffix and validates the source stem.
+func ValidateSourceName(name string) (string, error) {
+	stem := strings.TrimSuffix(name, ".md")
+	if !frontmatter.SourceFilenameRe.MatchString(stem + ".md") {
+		return "", fmt.Errorf("name %q must match ^[a-z0-9][a-z0-9_-]*$ (lowercase letters, digits, '-_')", name)
 	}
-	boolPair := func(k string, v bool) {
-		val := "false"
-		if v {
-			val = "true"
-		}
-		frontmatter.MapSet(m, frontmatter.StringNode(k), &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: val})
-	}
-	switch name {
-	case "AGY":
-		boolPair("subagent", true)
-		strPair("model", "inherit")
-	case "CLAUDE", "FACTORY":
-		strPair("model", "inherit")
-	case "CURSOR":
-		strPair("model", "inherit")
-		boolPair("readonly", false)
-	case "GEMINI":
-		strPair("kind", "local")
-		frontmatter.MapSet(m, frontmatter.StringNode("tools"), &yaml.Node{
-			Kind:    yaml.SequenceNode,
-			Tag:     "!!seq",
-			Content: []*yaml.Node{frontmatter.StringNode("*")},
-		})
-	case "KILO", "OPENCODE":
-		strPair("mode", "subagent")
-	case "VIBE":
-		strPair("agent_type", "subagent")
-	}
-	return m
+	return stem, nil
 }
 
 // InitSource validates and scaffolds a new source Markdown file.
@@ -86,7 +56,7 @@ func InitSource(opts InitOptions) InitResult {
 			return InitResult{Path: stem + ".md", Err: err}
 		}
 	}
-	selected, err := selectInitTargets(cfg, opts.Targets)
+	selected, err := cfg.resolveTargetMap(opts.Targets)
 	if err != nil {
 		return InitResult{Path: stem + ".md", Err: err}
 	}
@@ -100,6 +70,8 @@ func InitSource(opts InitOptions) InitResult {
 	scope := opts.Scope
 	if scope == "" {
 		scope = DetectScope(cwd)
+	} else if err := validateScope(scope); err != nil {
+		return InitResult{Path: stem + ".md", Targets: selected, Err: err}
 	}
 	effectiveDir, scopeDir, err := resolveInitDir(scope, cwd, opts.SourceDir)
 	if err != nil {
@@ -114,7 +86,7 @@ func InitSource(opts InitOptions) InitResult {
 	frontmatter.MapSet(fm, frontmatter.StringNode("name"), frontmatter.StringNode(stem))
 	frontmatter.MapSet(fm, frontmatter.StringNode("description"), frontmatter.StringNode("TODO — describe when this agent should be invoked."))
 	for _, key := range selected {
-		frontmatter.MapSet(fm, frontmatter.StringNode(key), initTargetDefaults(key))
+		frontmatter.MapSet(fm, frontmatter.StringNode(key), targetInitDefaults(key))
 	}
 	dumped, err := frontmatter.DumpYAML(fm)
 	if err != nil {
@@ -123,41 +95,17 @@ func InitSource(opts InitOptions) InitResult {
 	title := titleCaseStem(stem)
 	content := fmt.Sprintf("---\n%s---\n\n# %s\n\nYou are the specialized %s agent. TODO — describe persona and capabilities.\n", dumped, title, stem)
 	if !opts.DryRun {
-		if _, err := fsutil.AtomicWriteInScope(scopeDir, targetPath, content, true, nil); err != nil {
+		checkExisting := func(string) error {
+			if !opts.Force {
+				return fmt.Errorf("%s already exists. Use --force to overwrite", targetPath)
+			}
+			return nil
+		}
+		if _, err := fsutil.AtomicWriteInScope(scopeDir, targetPath, content, opts.Force, checkExisting); err != nil {
 			return InitResult{Path: targetPath, Targets: selected, Err: fmt.Errorf("could not initialize %s: %w", targetPath, err)}
 		}
 	}
 	return InitResult{Path: targetPath, Targets: selected}
-}
-
-func selectInitTargets(cfg *Config, filter map[string]bool) ([]string, error) {
-	if filter == nil {
-		return cfg.TargetNames(), nil
-	}
-	var unknown []string
-	var selected []string
-	seen := make(map[string]bool, len(filter))
-	for raw, enabled := range filter {
-		if !enabled {
-			continue
-		}
-		upper := strings.ToUpper(raw)
-		if seen[upper] {
-			continue
-		}
-		seen[upper] = true
-		if _, ok := cfg.Target(upper); !ok {
-			unknown = append(unknown, upper)
-		} else {
-			selected = append(selected, upper)
-		}
-	}
-	if len(unknown) > 0 {
-		sort.Strings(unknown)
-		return nil, fmt.Errorf("unknown target(s): %s. Known: %s", strings.Join(unknown, ", "), strings.Join(cfg.TargetNames(), ", "))
-	}
-	sort.Strings(selected)
-	return selected, nil
 }
 
 func resolveInitDir(scope Scope, cwd, sourceDir string) (absDir, scopeDir string, err error) {

@@ -14,8 +14,11 @@ func openRegularRead(path string, followSymlinks bool) (*os.File, error) {
 		if err != nil {
 			return nil, err
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
+		if isReparseOrSymlink(info.Mode()) {
 			return nil, fmt.Errorf("%w: %s", ErrSymlink, path)
+		}
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("%w: %s", ErrNonRegular, path)
 		}
 		linfo = info
 	}
@@ -44,8 +47,11 @@ func openRegularReadRoot(root *os.Root, rel, displayPath string, followSymlinks 
 		if err != nil {
 			return nil, err
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
+		if isReparseOrSymlink(info.Mode()) {
 			return nil, fmt.Errorf("%w: %s", ErrSymlink, displayPath)
+		}
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("%w: %s", ErrNonRegular, displayPath)
 		}
 		linfo = info
 	}

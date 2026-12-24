@@ -16,7 +16,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	supagents "github.com/fmind/supagents/v3"
+	supagents "github.com/fmind/supagents/v4"
+	"github.com/fmind/supagents/v4/internal/fsutil"
 )
 
 type hostSpec struct {
@@ -41,6 +42,21 @@ var hosts = []hostSpec{
 	{Target: "VIBE", Executable: "vibe"},
 }
 
+var allowedEnvKeys = map[string]bool{
+	"PATH":       true,
+	"LANG":       true,
+	"LC_ALL":     true,
+	"LC_CTYPE":   true,
+	"TERM":       true,
+	"TMPDIR":     true,
+	"TEMP":       true,
+	"TMP":        true,
+	"SYSTEMROOT": true,
+	"COMSPEC":    true,
+	"PATHEXT":    true,
+	"WINDIR":     true,
+}
+
 // Record captures the structured probe result emitted for one harness.
 type Record struct {
 	Target             string `json:"target"`
@@ -53,9 +69,36 @@ type Record struct {
 }
 
 const (
-	probeAgentName = "supagents-compatibility-reviewer"
-	probeTimeout   = 30 * time.Second
+	probeAgentName      = "supagents-compatibility-reviewer"
+	probeTimeout        = 30 * time.Second
+	maxProbeOutputBytes = 1 << 20
+	maxVersionRunes     = 120
 )
+
+type limitedBuffer struct {
+	buf   bytes.Buffer
+	limit int
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	origLen := len(p)
+	remaining := b.limit - b.buf.Len()
+	if remaining <= 0 {
+		return origLen, nil
+	}
+	if len(p) > remaining {
+		p = p[:remaining]
+	}
+	_, err := b.buf.Write(p)
+	if err != nil {
+		return 0, err
+	}
+	return origLen, nil
+}
+
+func (b *limitedBuffer) String() string {
+	return b.buf.String()
+}
 
 func isUnconfiguredMiseShim(command, stderr string) bool {
 	if !strings.Contains(filepath.ToSlash(command), "mise/shims") {
@@ -122,6 +165,7 @@ func Probe(ctx context.Context, examplePath string, out io.Writer) (bool, error)
 		return false, errors.New("synthetic global AGY profile did not compile cleanly")
 	}
 
+	env := probeEnv(os.Environ(), probeHome)
 	passed := true
 	for _, spec := range hosts {
 		scope := "project"
@@ -137,7 +181,7 @@ func Probe(ctx context.Context, examplePath string, out io.Writer) (bool, error)
 			Scope:              scope,
 		}
 		if cmdPath, lookErr := exec.LookPath(spec.Executable); lookErr == nil {
-			if ok := probeHost(ctx, spec, cmdPath, project, probeHome, &rec); !ok {
+			if ok := probeHost(ctx, spec, cmdPath, project, env, &rec); !ok {
 				passed = false
 			}
 		}
@@ -159,26 +203,85 @@ func formatProbeError(timedOut bool, err error) string {
 		return fmt.Sprintf("exit status %d", exitErr.ExitCode())
 	}
 	msg := strings.TrimSpace(err.Error())
-	if utf8.RuneCountInString(msg) > 120 {
-		msg = string([]rune(msg)[:120])
+	if utf8.RuneCountInString(msg) > maxVersionRunes {
+		msg = string([]rune(msg)[:maxVersionRunes])
 	}
 	return msg
 }
 
-func withHomeEnv(base []string, home string) []string {
-	env := make([]string, 0, len(base)+2)
-	for _, kv := range base {
-		k, _, ok := strings.Cut(kv, "=")
-		if ok && (strings.EqualFold(k, "HOME") || strings.EqualFold(k, "USERPROFILE")) {
-			continue
+func sanitizeVersion(raw string) string {
+	var b strings.Builder
+	count := 0
+	for _, r := range raw {
+		if count >= maxVersionRunes {
+			break
 		}
-		env = append(env, kv)
+		switch {
+		case r == 0x1b:
+			b.WriteString(`\x1b`)
+		case fsutil.IsControlRune(r):
+			_, _ = fmt.Fprintf(&b, `\u%04X`, r)
+		default:
+			b.WriteRune(r)
+		}
+		count++
 	}
-	return append(env, "HOME="+home, "USERPROFILE="+home)
+	return b.String()
 }
 
-func probeHost(ctx context.Context, spec hostSpec, cmdPath, project, probeHome string, rec *Record) bool {
-	verOut, verErr, timedOut, err := runBounded(ctx, cmdPath, []string{"--version"}, project, nil)
+func envLookup(base []string, name string) string {
+	for _, kv := range base {
+		k, v, ok := strings.Cut(kv, "=")
+		if ok && strings.EqualFold(k, name) {
+			return v
+		}
+	}
+	return ""
+}
+
+func probeEnv(base []string, probeHome string) []string {
+	out := make([]string, 0, len(allowedEnvKeys)+12)
+	for _, kv := range base {
+		k, _, ok := strings.Cut(kv, "=")
+		if ok && allowedEnvKeys[strings.ToUpper(k)] {
+			out = append(out, kv)
+		}
+	}
+	realHome := envLookup(base, "HOME")
+	if realHome == "" {
+		realHome = envLookup(base, "USERPROFILE")
+	}
+	if realHome == "" {
+		realHome, _ = os.UserHomeDir()
+	}
+	miseDefaults := [][2]string{
+		{"MISE_DATA_DIR", filepath.Join(".local", "share", "mise")},
+		{"MISE_STATE_DIR", filepath.Join(".local", "state", "mise")},
+		{"MISE_CONFIG_DIR", filepath.Join(".config", "mise")},
+		{"MISE_CACHE_DIR", filepath.Join(".cache", "mise")},
+	}
+	for _, pair := range miseDefaults {
+		val := envLookup(base, pair[0])
+		if val == "" && realHome != "" {
+			val = filepath.Join(realHome, pair[1])
+		}
+		if val != "" {
+			out = append(out, pair[0]+"="+val)
+		}
+	}
+	return append(out,
+		"MISE_AUTO_INSTALL=false",
+		"MISE_NOT_FOUND_AUTO_INSTALL=false",
+		"HOME="+probeHome,
+		"USERPROFILE="+probeHome,
+		"XDG_CONFIG_HOME="+filepath.Join(probeHome, ".config"),
+		"XDG_CACHE_HOME="+filepath.Join(probeHome, ".cache"),
+		"XDG_STATE_HOME="+filepath.Join(probeHome, ".local", "state"),
+	)
+}
+
+func probeHost(ctx context.Context, spec hostSpec, cmdPath, project string, env []string, rec *Record) bool {
+	verOut, verErr, timedOut, err := runBounded(ctx, cmdPath, []string{"--version"}, project, env)
 	if err != nil {
 		if !timedOut && isUnconfiguredMiseShim(cmdPath, verErr) {
 			return true
@@ -188,14 +291,10 @@ func probeHost(ctx context.Context, spec hostSpec, cmdPath, project, probeHome s
 	}
 	lines := strings.Split(strings.TrimSpace(verOut), "\n")
 	if len(lines) > 0 && lines[0] != "" {
-		rec.Version = lines[0]
+		rec.Version = sanitizeVersion(lines[0])
 	}
 	if len(spec.Discovery) == 0 {
 		return true
-	}
-	var env []string
-	if spec.Target == "AGY" {
-		env = withHomeEnv(os.Environ(), probeHome)
 	}
 	discOut, discErr, timedOut, err := runBounded(ctx, cmdPath, spec.Discovery, project, env)
 	if err != nil {
@@ -219,9 +318,10 @@ func runBounded(parent context.Context, bin string, args []string, dir string, e
 	cmd := exec.CommandContext(ctx, bin, args...) //nolint:gosec // G204: fixed host binary list
 	cmd.Dir = dir
 	cmd.Env = env
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout := &limitedBuffer{limit: maxProbeOutputBytes}
+	stderr := &limitedBuffer{limit: maxProbeOutputBytes}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 	err = cmd.Run()
 	return stdout.String(), stderr.String(), errors.Is(ctx.Err(), context.DeadlineExceeded), err
 }

@@ -10,9 +10,7 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	supagents "github.com/fmind/supagents/v3"
-	"github.com/fmind/supagents/v3/internal/frontmatter"
-	"github.com/fmind/supagents/v3/internal/render"
+	supagents "github.com/fmind/supagents/v4"
 )
 
 func rejectExtraArgs(c *cli.Command) error {
@@ -20,6 +18,27 @@ func rejectExtraArgs(c *cli.Command) error {
 		return cli.Exit(fmt.Errorf("unexpected argument(s): %s", strings.Join(c.Args().Slice(), " ")), exitUsage)
 	}
 	return nil
+}
+
+func firstBuildError(summary supagents.BuildSummary) string {
+	if len(summary.FatalErrors) > 0 {
+		pe := summary.FatalErrors[0]
+		if pe.Path != "" {
+			return pe.Path + ": " + pe.Message
+		}
+		return pe.Message
+	}
+	for _, src := range summary.Sources {
+		if len(src.Errors) > 0 {
+			return src.Path + ": " + src.Errors[0]
+		}
+	}
+	for _, src := range summary.Sources {
+		if len(src.Warnings) > 0 {
+			return src.Path + ": " + src.Warnings[0]
+		}
+	}
+	return "command failed"
 }
 
 func collectDiffs(ctx *runContext, summary *supagents.BuildSummary) (map[string]string, []string) {
@@ -30,10 +49,12 @@ func collectDiffs(ctx *runContext, summary *supagents.BuildSummary) (map[string]
 		writtenSet[p] = true
 	}
 	record := func(path, content string) {
-		d, err := render.OutputDiff(path, content)
+		d, err := summary.DiffOutput(path, content)
 		if err != nil {
 			summary.FatalErrors = append(summary.FatalErrors, supagents.PathError{Path: path, Message: err.Error()})
-			writeErr(ctx.stderr, fmt.Sprintf("%s Could not preview %s: %s", style("ERROR", "red", ctx.stderr, ctx.noColor), ttyText(ctx.stderr, path), ttyText(ctx.stderr, err.Error())))
+			if !ctx.asJSON {
+				writeErr(ctx.stderr, fmt.Sprintf("%s Could not preview %s: %s", style("ERROR", "red", ctx.stderr, ctx.color), ttyText(ctx.stderr, path, ctx.color), ttyText(ctx.stderr, err.Error(), ctx.color)))
+			}
 			return
 		}
 		diffsMap[path] = d
@@ -72,11 +93,17 @@ func runBuildOrCheck(goCtx context.Context, ctx *runContext, dryRun, isCheck, wa
 		summary = supagents.Build(opts)
 	}
 
-	printSourceIssues(ctx.stderr, summary.Sources, ctx.noColor)
-	for _, pe := range summary.FatalErrors {
-		writeErr(ctx.stderr, fmt.Sprintf("%s %s: %s", style("ERROR", "red", ctx.stderr, ctx.noColor), ttyText(ctx.stderr, pe.Path), ttyText(ctx.stderr, pe.Message)))
+	if !ctx.asJSON {
+		printSourceIssues(ctx.stderr, summary.Sources, ctx.color)
+		for _, pe := range summary.FatalErrors {
+			writeErr(ctx.stderr, fmt.Sprintf("%s %s: %s", style("ERROR", "red", ctx.stderr, ctx.color), ttyText(ctx.stderr, pe.Path, ctx.color), ttyText(ctx.stderr, pe.Message, ctx.color)))
+		}
 	}
 	if len(summary.FatalErrors) > 0 && (noWrite || len(summary.Written) == 0) {
+		if ctx.asJSON {
+			msg := firstBuildError(summary)
+			return cliError{code: classifyErrorCode(msg), exitCode: exitFail, msg: msg}
+		}
 		return cli.Exit("", exitFail)
 	}
 
@@ -85,7 +112,7 @@ func runBuildOrCheck(goCtx context.Context, ctx *runContext, dryRun, isCheck, wa
 	if wantDiff && len(summary.FatalErrors) == 0 && summary.ErrorCount() == 0 {
 		diffsMap, orderedDiffs = collectDiffs(ctx, &summary)
 	}
-	if summary.OrphanScanSkipped {
+	if summary.OrphanScanSkipped && !ctx.asJSON {
 		writeErr(ctx.stderr, "Orphan scan skipped: resolve source errors or warnings to determine ownership.")
 	}
 
@@ -94,18 +121,8 @@ func runBuildOrCheck(goCtx context.Context, ctx *runContext, dryRun, isCheck, wa
 		(strict && summary.WarningCount() > 0) ||
 		(isCheck && (len(summary.Written) > 0 || len(summary.Orphans) > 0))
 
-	if ctx.asJSON {
-		if len(summary.FatalErrors) > 0 {
-			return cli.Exit("", exitFail)
-		}
-		payload := buildJSONPayload(summary, failed, isCheck, ctx.scope, ctx.effectiveSourceDir, noWrite, wantDiff, diffsMap)
-		if err := emitJSON(ctx.stdout, payload); err != nil {
-			return err
-		}
-	} else if !ctx.quiet {
-		if err := renderBuildSummary(ctx.stdout, summary, orderedDiffs, noWrite, verbose, ctx.noColor); err != nil {
-			return err
-		}
+	if err := emitBuildResult(ctx, summary, diffsMap, orderedDiffs, failed, isCheck, noWrite, wantDiff, verbose); err != nil {
+		return err
 	}
 	if failed {
 		return cli.Exit("", exitFail)
@@ -113,10 +130,30 @@ func runBuildOrCheck(goCtx context.Context, ctx *runContext, dryRun, isCheck, wa
 	return nil
 }
 
+func emitBuildResult(
+	ctx *runContext,
+	summary supagents.BuildSummary,
+	diffsMap map[string]string,
+	orderedDiffs []string,
+	failed, isCheck, noWrite, wantDiff, verbose bool,
+) error {
+	if ctx.asJSON {
+		if len(summary.FatalErrors) > 0 && (noWrite || len(summary.Written) == 0) {
+			msg := firstBuildError(summary)
+			return cliError{code: classifyErrorCode(msg), exitCode: exitFail, msg: msg}
+		}
+		payload := buildJSONPayload(summary, failed, isCheck, ctx.scope, ctx.effectiveSourceDir, noWrite, wantDiff, diffsMap)
+		return emitJSON(ctx.stdout, payload)
+	}
+	if ctx.quiet {
+		return nil
+	}
+	return renderBuildSummary(ctx.stdout, summary, orderedDiffs, noWrite, verbose, ctx.color)
+}
+
 func buildCommand(stdin io.Reader, stdout, stderr io.Writer, onUsage cli.OnUsageErrorFunc) *cli.Command {
 	flags := append(sharedFlags(), customOutputFlag(),
 		&cli.BoolFlag{Name: "dry-run", Aliases: []string{"n"}, Usage: "Preview actions without writing files."},
-		&cli.BoolFlag{Name: "check", Usage: "Check missing, modified, and obsolete outputs without writing. Useful in CI."},
 		&cli.BoolFlag{Name: "diff", Usage: "Show unified content diffs without writing."},
 		&cli.BoolFlag{Name: "strict", Usage: "Fail on source warnings; build writes nothing on warnings."},
 		&cli.BoolFlag{Name: "verbose", Aliases: []string{"v"}, Usage: "Also print unchanged files."},
@@ -124,21 +161,18 @@ func buildCommand(stdin io.Reader, stdout, stderr io.Writer, onUsage cli.OnUsage
 	return &cli.Command{
 		Name:         "build",
 		Usage:        "Compile sources to target outputs.",
-		Description:  "Compile sources to target outputs (mutating unless --dry-run, --check, or --diff).",
+		Description:  "Mutating unless --dry-run or --diff. Env: SUPAGENTS_CONFIG, SUPAGENTS_SOURCE_DIR.\n--json emits {ok, command, scope, source_dir, dry_run, orphan_scan_skipped, written, unchanged, obsolete, warnings, errors, mappings, diffs?}; pre-report failures emit a JSON error envelope on stderr.\n\nExamples:\n  supagents build --project --diff\n  supagents build --project --strict\n  supagents build --project --strict --json",
 		Flags:        flags,
 		OnUsageError: onUsage,
 		Action: func(goCtx context.Context, c *cli.Command) error {
 			if err := rejectExtraArgs(c); err != nil {
 				return err
 			}
-			if c.Bool("dry-run") && c.Bool("check") {
-				return cli.Exit(errors.New("--dry-run and --check are mutually exclusive"), exitUsage)
-			}
 			ctx, err := prepare(c, stdin, stdout, stderr)
 			if err != nil {
 				return err
 			}
-			return runBuildOrCheck(goCtx, ctx, c.Bool("dry-run"), c.Bool("check"), c.Bool("diff"), c.Bool("strict"), c.Bool("verbose"))
+			return runBuildOrCheck(goCtx, ctx, c.Bool("dry-run"), false, c.Bool("diff"), c.Bool("strict"), c.Bool("verbose"))
 		},
 	}
 }
@@ -152,7 +186,7 @@ func checkCommand(stdin io.Reader, stdout, stderr io.Writer, onUsage cli.OnUsage
 	return &cli.Command{
 		Name:         "check",
 		Usage:        "Check missing, modified, and obsolete outputs without writing (read-only).",
-		Description:  "Check missing, modified, and obsolete outputs without writing (read-only).",
+		Description:  "Read-only. Env: SUPAGENTS_CONFIG, SUPAGENTS_SOURCE_DIR.\n--json emits {ok, command, scope, source_dir, dry_run, orphan_scan_skipped, written, unchanged, obsolete, warnings, errors, mappings, diffs?}; pre-report failures emit a JSON error envelope on stderr.\n\nExamples:\n  supagents check --project --strict\n  supagents check --project --diff\n  supagents check --project --strict --json",
 		Flags:        flags,
 		OnUsageError: onUsage,
 		Action: func(goCtx context.Context, c *cli.Command) error {
@@ -170,20 +204,21 @@ func checkCommand(stdin io.Reader, stdout, stderr io.Writer, onUsage cli.OnUsage
 
 func confirmAutoGlobalClean(goCtx context.Context, ctx *runContext, orphans []string, noInput bool) (bool, error) {
 	if noInput || !isFileTTY(ctx.stdin) {
-		writeErr(ctx.stderr, fmt.Sprintf(
-			"%s: refusing to remove %d global orphan(s) under auto-detected global scope without --global or --yes. Preview with 'supagents clean --global --dry-run'.",
-			style("ERROR", "red", ctx.stderr, ctx.noColor),
-			len(orphans),
-		))
+		msg := fmt.Sprintf("refusing to remove %d global orphan(s) under auto-detected global scope without --global or --yes", len(orphans))
+		hint := "Preview with 'supagents clean --global --dry-run'."
+		if ctx.asJSON {
+			return false, cliError{code: "conflict", exitCode: exitFail, msg: msg, hint: hint}
+		}
+		writeErr(ctx.stderr, fmt.Sprintf("%s: %s. %s", style("ERROR", "red", ctx.stderr, ctx.color), msg, hint))
 		return false, nil
 	}
 	for _, p := range orphans {
-		writeErr(ctx.stderr, "  "+ttyText(ctx.stderr, p))
+		writeErr(ctx.stderr, "  "+ttyText(ctx.stderr, p, ctx.color))
 	}
 	_, _ = fmt.Fprintf(ctx.stderr, "Remove %d global orphan(s) under auto-detected global scope? [y/N]: ", len(orphans))
 	answerCh := make(chan string, 1)
 	go func() {
-		reader := bufio.NewReader(ctx.stdin)
+		reader := bufio.NewReader(io.LimitReader(ctx.stdin, 64))
 		answer, _ := reader.ReadString('\n')
 		answerCh <- answer
 	}()
@@ -193,6 +228,9 @@ func confirmAutoGlobalClean(goCtx context.Context, ctx *runContext, orphans []st
 	case answer := <-answerCh:
 		trimmed := strings.ToLower(strings.TrimSpace(answer))
 		if trimmed != "y" && trimmed != "yes" {
+			if ctx.asJSON {
+				return false, cliError{code: "conflict", exitCode: exitFail, msg: "global cleanup aborted by user"}
+			}
 			writeErr(ctx.stderr, "Aborted.")
 			return false, nil
 		}
@@ -200,25 +238,28 @@ func confirmAutoGlobalClean(goCtx context.Context, ctx *runContext, orphans []st
 	}
 }
 
-func emitCleanOutput(ctx *runContext, processed []string, dryRun, failed bool) error {
+func emitCleanOutput(ctx *runContext, processed []string, cleanErrs []jsonIssue, dryRun bool) error {
+	failed := len(cleanErrs) > 0
 	if ctx.asJSON {
-		if failed {
-			return nil
+		if failed && len(processed) == 0 {
+			return cliError{code: classifyErrorCode(cleanErrs[0].Message), exitCode: exitFail, msg: cleanErrs[0].Source + ": " + cleanErrs[0].Message}
 		}
 		payload := struct {
-			OK        bool     `json:"ok"`
-			Command   string   `json:"command"`
-			Scope     string   `json:"scope"`
-			SourceDir string   `json:"source_dir"`
-			DryRun    bool     `json:"dry_run"`
-			Removed   []string `json:"removed"`
+			OK        bool        `json:"ok"`
+			Command   string      `json:"command"`
+			Scope     string      `json:"scope"`
+			SourceDir string      `json:"source_dir"`
+			DryRun    bool        `json:"dry_run"`
+			Removed   []string    `json:"removed"`
+			Errors    []jsonIssue `json:"errors,omitzero"`
 		}{
-			OK:        true,
+			OK:        !failed,
 			Command:   "clean",
 			Scope:     string(ctx.scope),
 			SourceDir: ctx.effectiveSourceDir,
 			DryRun:    dryRun,
 			Removed:   processed,
+			Errors:    cleanErrs,
 		}
 		return emitJSON(ctx.stdout, payload)
 	}
@@ -226,18 +267,54 @@ func emitCleanOutput(ctx *runContext, processed []string, dryRun, failed bool) e
 		return nil
 	}
 	if len(processed) == 0 && !failed {
-		return writeOut(ctx.stdout, style("Nothing to clean.", "dim", ctx.stdout, ctx.noColor)+"\n")
+		return writeOut(ctx.stdout, style("Nothing to clean.", "dim", ctx.stdout, ctx.color)+"\n")
 	}
 	verb, tone := "removed", "red"
 	if dryRun {
 		verb, tone = "would remove", "cyan"
 	}
 	for _, item := range processed {
-		if err := writeOut(ctx.stdout, fmt.Sprintf("%s %s\n", style(verb, tone, ctx.stdout, ctx.noColor), ttyText(ctx.stdout, item))); err != nil {
+		if err := writeOut(ctx.stdout, fmt.Sprintf("%s %s\n", style(verb, tone, ctx.stdout, ctx.color), ttyText(ctx.stdout, item, ctx.color))); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func firstCleanBlocker(plan supagents.CleanPlan) string {
+	if len(plan.FatalErrors) > 0 {
+		pe := plan.FatalErrors[0]
+		if pe.Path != "" {
+			return pe.Path + ": " + pe.Message
+		}
+		return pe.Message
+	}
+	for _, src := range plan.Sources {
+		if len(src.Errors) > 0 {
+			return src.Path + ": " + src.Errors[0]
+		}
+		if len(src.Warnings) > 0 {
+			return src.Path + ": " + src.Warnings[0]
+		}
+	}
+	return "cannot clean while sources have errors or warnings"
+}
+
+func reportCleanBlockers(ctx *runContext, plan supagents.CleanPlan) error {
+	if ctx.asJSON {
+		return cliError{
+			code:     "conflict",
+			exitCode: exitFail,
+			msg:      firstCleanBlocker(plan),
+			hint:     "Run 'supagents check --strict' to inspect and resolve issues.",
+		}
+	}
+	printSourceIssues(ctx.stderr, plan.Sources, ctx.color)
+	for _, pe := range plan.FatalErrors {
+		writeErr(ctx.stderr, fmt.Sprintf("%s %s: %s", style("ERROR", "red", ctx.stderr, ctx.color), ttyText(ctx.stderr, pe.Path, ctx.color), ttyText(ctx.stderr, pe.Message, ctx.color)))
+	}
+	writeErr(ctx.stderr, style("ERROR", "red", ctx.stderr, ctx.color)+": cannot clean while sources have errors or warnings. Run 'supagents check --strict' to inspect and resolve issues.")
+	return cli.Exit("", exitFail)
 }
 
 func runClean(goCtx context.Context, ctx *runContext, dryRun, yes, noInput bool) error {
@@ -253,12 +330,7 @@ func runClean(goCtx context.Context, ctx *runContext, dryRun, yes, noInput bool)
 		AllowCustomOutput: ctx.allowCustomOutput,
 	})
 	if plan.HasBlockers() {
-		printSourceIssues(ctx.stderr, plan.Sources, ctx.noColor)
-		for _, pe := range plan.FatalErrors {
-			writeErr(ctx.stderr, fmt.Sprintf("%s %s: %s", style("ERROR", "red", ctx.stderr, ctx.noColor), ttyText(ctx.stderr, pe.Path), ttyText(ctx.stderr, pe.Message)))
-		}
-		writeErr(ctx.stderr, style("ERROR", "red", ctx.stderr, ctx.noColor)+": cannot clean while sources have errors or warnings. Run 'supagents check --strict' to inspect and resolve issues.")
-		return cli.Exit("", exitFail)
+		return reportCleanBlockers(ctx, plan)
 	}
 	if len(plan.Orphans) > 0 && !dryRun && ctx.scope == supagents.ScopeGlobal && !ctx.explicitScope && !yes {
 		ok, err := confirmAutoGlobalClean(goCtx, ctx, plan.Orphans, noInput)
@@ -270,24 +342,26 @@ func runClean(goCtx context.Context, ctx *runContext, dryRun, yes, noInput bool)
 		}
 	}
 	processed := make([]string, 0, len(plan.Orphans))
-	failed := false
+	var cleanErrs []jsonIssue
 	for _, p := range plan.Orphans {
 		if err := goCtx.Err(); err != nil {
 			return err
 		}
 		if !dryRun {
-			if err := supagents.UnlinkOrphan(p); err != nil {
-				writeErr(ctx.stderr, fmt.Sprintf("%s %s: %s", style("ERROR", "red", ctx.stderr, ctx.noColor), ttyText(ctx.stderr, p), ttyText(ctx.stderr, err.Error())))
-				failed = true
+			if err := plan.Unlink(p); err != nil {
+				if !ctx.asJSON {
+					writeErr(ctx.stderr, fmt.Sprintf("%s %s: %s", style("ERROR", "red", ctx.stderr, ctx.color), ttyText(ctx.stderr, p, ctx.color), ttyText(ctx.stderr, err.Error(), ctx.color)))
+				}
+				cleanErrs = append(cleanErrs, jsonIssue{Source: p, Message: err.Error()})
 				break
 			}
 		}
 		processed = append(processed, p)
 	}
-	if err := emitCleanOutput(ctx, processed, dryRun, failed); err != nil {
+	if err := emitCleanOutput(ctx, processed, cleanErrs, dryRun); err != nil {
 		return err
 	}
-	if failed {
+	if len(cleanErrs) > 0 {
 		return cli.Exit("", exitFail)
 	}
 	return nil
@@ -302,7 +376,7 @@ func cleanCommand(stdin io.Reader, stdout, stderr io.Writer, onUsage cli.OnUsage
 	return &cli.Command{
 		Name:         "clean",
 		Usage:        "Remove orphaned outputs (marker-bearing files no longer produced).",
-		Description:  "Remove orphaned outputs (mutating unless --dry-run).",
+		Description:  "Mutating unless --dry-run. Env: SUPAGENTS_CONFIG, SUPAGENTS_SOURCE_DIR.\n--json emits {ok, command, scope, source_dir, dry_run, removed, errors?}; blockers and refusals emit a JSON error envelope on stderr.\n\nExamples:\n  supagents clean --project --dry-run\n  supagents clean --project --json\n  supagents clean --global --yes",
 		Flags:        flags,
 		OnUsageError: onUsage,
 		Action: func(goCtx context.Context, c *cli.Command) error {
@@ -327,7 +401,7 @@ func initCommand(stdin io.Reader, stdout, stderr io.Writer, onUsage cli.OnUsageE
 		Name:         "init",
 		Usage:        "Scaffold a new source file with target boilerplate.",
 		ArgsUsage:    "NAME",
-		Description:  "Scaffold a new source file with target boilerplate (mutating unless --dry-run).",
+		Description:  "Mutating unless --dry-run. Env: SUPAGENTS_CONFIG, SUPAGENTS_SOURCE_DIR.\n--json emits {ok, command, scope, source_dir, dry_run, path, targets}; failures emit a JSON error envelope on stderr.\n\nExamples:\n  supagents init reviewer --project --target claude --target codex\n  supagents init reviewer --project --dry-run --json\n  supagents init reviewer --global --force",
 		Flags:        flags,
 		OnUsageError: onUsage,
 		Action: func(goCtx context.Context, c *cli.Command) error {
@@ -337,10 +411,9 @@ func initCommand(stdin io.Reader, stdout, stderr io.Writer, onUsage cli.OnUsageE
 			if c.Args().Len() != 1 {
 				return cli.Exit(errors.New("init requires exactly one NAME argument"), exitUsage)
 			}
-			name := c.Args().First()
-			stem := strings.TrimSuffix(name, ".md")
-			if !frontmatter.SourceFilenameRe.MatchString(stem + ".md") {
-				return cli.Exit(fmt.Errorf("name %q must match ^[a-z0-9][a-z0-9_-]*$ (lowercase letters, digits, '-_')", name), exitUsage)
+			stem, err := supagents.ValidateSourceName(c.Args().First())
+			if err != nil {
+				return cli.Exit(err, exitUsage)
 			}
 			ctx, err := prepare(c, stdin, stdout, stderr)
 			if err != nil {
@@ -358,8 +431,7 @@ func initCommand(stdin io.Reader, stdout, stderr io.Writer, onUsage cli.OnUsageE
 				DryRun:    dryRun,
 			})
 			if res.Err != nil {
-				writeErr(ctx.stderr, fmt.Sprintf("%s: %s", style("ERROR", "red", ctx.stderr, ctx.noColor), ttyText(ctx.stderr, res.Err.Error())))
-				return cli.Exit("", exitFail)
+				return cliError{code: classifyErrorCode(res.Err.Error()), exitCode: exitFail, msg: res.Err.Error()}
 			}
 			if ctx.asJSON {
 				payload := struct {
@@ -386,7 +458,7 @@ func initCommand(stdin io.Reader, stdout, stderr io.Writer, onUsage cli.OnUsageE
 				if dryRun {
 					verb, tone = "would create", "cyan"
 				}
-				return writeOut(ctx.stdout, fmt.Sprintf("%s %s\n", style(verb, tone, ctx.stdout, ctx.noColor), ttyText(ctx.stdout, res.Path)))
+				return writeOut(ctx.stdout, fmt.Sprintf("%s %s\n", style(verb, tone, ctx.stdout, ctx.color), ttyText(ctx.stdout, res.Path, ctx.color)))
 			}
 			return nil
 		},
@@ -395,9 +467,6 @@ func initCommand(stdin io.Reader, stdout, stderr io.Writer, onUsage cli.OnUsageE
 
 func emitListOutput(ctx *runContext, plans []supagents.Plan, hasErrors bool) error {
 	if ctx.asJSON {
-		if hasErrors {
-			return cli.Exit("", exitFail)
-		}
 		items := make([]jsonMapping, 0, len(plans))
 		for _, p := range plans {
 			items = append(items, jsonMapping{Source: p.Source.Name, Target: p.TargetName, Output: p.OutputPath})
@@ -422,7 +491,7 @@ func emitListOutput(ctx *runContext, plans []supagents.Plan, hasErrors bool) err
 	}
 	if len(plans) == 0 {
 		if !hasErrors {
-			return writeOut(ctx.stdout, style("No sources found.", "dim", ctx.stdout, ctx.noColor)+"\n")
+			return writeOut(ctx.stdout, style("No sources found.", "dim", ctx.stdout, ctx.color)+"\n")
 		}
 		return nil
 	}
@@ -439,7 +508,7 @@ func emitListOutput(ctx *runContext, plans []supagents.Plan, hasErrors bool) err
 		}
 		return ""
 	}
-	return writeTable(ctx.stdout, []string{"SOURCE", "TARGET", "OUTPUT"}, rows, toneFn, ctx.noColor)
+	return writeTable(ctx.stdout, []string{"SOURCE", "TARGET", "OUTPUT"}, rows, toneFn, ctx.color)
 }
 
 func runList(goCtx context.Context, ctx *runContext) error {
@@ -454,20 +523,34 @@ func runList(goCtx context.Context, ctx *runContext) error {
 		SourceDir:         ctx.sourceDir,
 		AllowCustomOutput: ctx.allowCustomOutput,
 	})
-	for _, pe := range res.FatalErrors {
-		writeErr(ctx.stderr, fmt.Sprintf("%s %s: %s", style("ERROR", "red", ctx.stderr, ctx.noColor), ttyText(ctx.stderr, pe.Path), ttyText(ctx.stderr, pe.Message)))
-	}
 	if len(res.FatalErrors) > 0 {
+		if ctx.asJSON {
+			pe := res.FatalErrors[0]
+			msg := pe.Message
+			if pe.Path != "" {
+				msg = pe.Path + ": " + msg
+			}
+			return cliError{code: classifyErrorCode(msg), exitCode: exitFail, msg: msg}
+		}
+		for _, pe := range res.FatalErrors {
+			writeErr(ctx.stderr, fmt.Sprintf("%s %s: %s", style("ERROR", "red", ctx.stderr, ctx.color), ttyText(ctx.stderr, pe.Path, ctx.color), ttyText(ctx.stderr, pe.Message, ctx.color)))
+		}
 		return cli.Exit("", exitFail)
 	}
-	printSourceIssues(ctx.stderr, res.Sources, ctx.noColor)
-	hasErrors := false
+	if !ctx.asJSON {
+		printSourceIssues(ctx.stderr, res.Sources, ctx.color)
+	}
+	var firstSrcErr string
 	for _, src := range res.Sources {
 		if len(src.Errors) > 0 {
-			hasErrors = true
+			firstSrcErr = src.Path + ": " + src.Errors[0]
 			break
 		}
 	}
+	if firstSrcErr != "" && ctx.asJSON {
+		return cliError{code: classifyErrorCode(firstSrcErr), exitCode: exitFail, msg: firstSrcErr}
+	}
+	hasErrors := firstSrcErr != ""
 	if err := emitListOutput(ctx, res.Plans, hasErrors); err != nil {
 		return err
 	}
@@ -481,7 +564,7 @@ func listCommand(stdin io.Reader, stdout, stderr io.Writer, onUsage cli.OnUsageE
 	return &cli.Command{
 		Name:         "list",
 		Usage:        "List defined sources and the outputs each would produce (read-only).",
-		Description:  "List defined sources and the outputs each would produce (read-only).",
+		Description:  "Read-only. Env: SUPAGENTS_CONFIG, SUPAGENTS_SOURCE_DIR.\n--json emits {ok, command, scope, source_dir, items}; failures emit a JSON error envelope on stderr.\n\nExamples:\n  supagents list --project\n  supagents list --project --json\n  supagents list --global --target claude",
 		Flags:        append(sharedFlags(), customOutputFlag()),
 		OnUsageError: onUsage,
 		Action: func(goCtx context.Context, c *cli.Command) error {

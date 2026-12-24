@@ -11,8 +11,8 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 
-	supagents "github.com/fmind/supagents/v3"
-	"github.com/fmind/supagents/v3/internal/frontmatter"
+	supagents "github.com/fmind/supagents/v4"
+	"github.com/fmind/supagents/v4/internal/frontmatter"
 )
 
 func parseSkillFrontmatter(t *testing.T, path string) (map[string]any, string) {

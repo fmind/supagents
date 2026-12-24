@@ -6,11 +6,12 @@ import (
 	"encoding/json/v2"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
-	"github.com/fmind/supagents/v3/internal/cli"
+	"github.com/fmind/supagents/v4/internal/cli"
 )
 
 func runInDir(t *testing.T, dir string, args ...string) (code int, stdout, stderr string) {
@@ -33,7 +34,7 @@ func TestBareVersionAndHelp(t *testing.T) { //nolint:paralleltest // runInDir ca
 		}
 	}
 	code, out, errOut = runInDir(t, dir, "--version")
-	if code != 0 || strings.TrimSpace(out) != "supagents 3.0.0" || errOut != "" {
+	if code != 0 || strings.TrimSpace(out) != "supagents version 3.0.0" || errOut != "" {
 		t.Fatalf("version got code=%d out=%q err=%q", code, out, errOut)
 	}
 	code, out, errOut = runInDir(t, dir, "--help")
@@ -52,9 +53,9 @@ func TestUnknownCommandAndFlagConflicts(t *testing.T) { //nolint:paralleltest //
 	if code != 2 {
 		t.Fatalf("global+project got code=%d, want 2", code)
 	}
-	code, _, _ = runInDir(t, dir, "build", "--dry-run", "--check")
+	code, _, _ = runInDir(t, dir, "build", "--check")
 	if code != 2 {
-		t.Fatalf("dry-run+check got code=%d, want 2", code)
+		t.Fatalf("removed build --check got code=%d, want 2", code)
 	}
 	code, _, _ = runInDir(t, dir, "init", "BAD_NAME", "--project")
 	if code != 2 {
@@ -248,7 +249,8 @@ func TestEmitJSONEscapesControlsAndTableRuneAlignment(t *testing.T) { //nolint:p
 		t.Fatal(err)
 	}
 	// Raw C1, DEL, and bidi runes in the agent body flow verbatim into --diff --json.
-	dirtyBody := "Body \u009b2J \u202espoof \x7fend."
+	// HTML-special characters (<, >, &) must remain unescaped (EscapeForHTML(false)).
+	dirtyBody := "Body \u009b2J \u202espoof \x7f<tag>&end."
 	src := "---\nname: agent\nCLAUDE: {}\n---\n" + dirtyBody + "\n"
 	if err := os.WriteFile(filepath.Join(srcDir, "agent.md"), []byte(src), 0o600); err != nil {
 		t.Fatal(err)
@@ -261,6 +263,9 @@ func TestEmitJSONEscapesControlsAndTableRuneAlignment(t *testing.T) { //nolint:p
 		if strings.Contains(out, raw) {
 			t.Fatalf("raw control %q leaked into JSON output: %q", raw, out)
 		}
+	}
+	if !strings.Contains(out, "<tag>&end.") {
+		t.Fatalf("expected HTML characters unescaped in JSON output, got: %q", out)
 	}
 	var payload struct {
 		Diffs map[string]string `json:"diffs"`
@@ -324,11 +329,17 @@ func TestColorEnvControls(t *testing.T) {
 		wantColor bool
 	}{
 		{"NO_COLOR disables", map[string]string{"NO_COLOR": "1", "FORCE_COLOR": "1"}, []string{"list", "--project"}, false},
-		{"FORCE_COLOR enables", map[string]string{"NO_COLOR": "", "FORCE_COLOR": "1"}, []string{"list", "--project"}, true},
-		{"CLICOLOR_FORCE enables", map[string]string{"NO_COLOR": "", "FORCE_COLOR": "", "CLICOLOR_FORCE": "1"}, []string{"list", "--project"}, true},
+		{"FORCE_COLOR enables", map[string]string{"NO_COLOR": "", "FORCE_COLOR": "1", "CLICOLOR": ""}, []string{"list", "--project"}, true},
+		{"CLICOLOR_FORCE enables", map[string]string{"NO_COLOR": "", "FORCE_COLOR": "", "CLICOLOR_FORCE": "1", "CLICOLOR": ""}, []string{"list", "--project"}, true},
+		{"CLICOLOR=0 disables", map[string]string{"NO_COLOR": "", "FORCE_COLOR": "", "CLICOLOR_FORCE": "", "CLICOLOR": "0"}, []string{"list", "--project"}, false},
 		{"TERM=dumb disables", map[string]string{"NO_COLOR": "", "FORCE_COLOR": "", "CLICOLOR_FORCE": "", "TERM": "dumb"}, []string{"list", "--project"}, false},
 		{"--no-color overrides FORCE_COLOR", map[string]string{"NO_COLOR": "", "FORCE_COLOR": "1"}, []string{"list", "--project", "--no-color"}, false},
 		{"--no-color before subcommand overrides FORCE_COLOR", map[string]string{"NO_COLOR": "", "FORCE_COLOR": "1"}, []string{"--no-color", "list", "--project"}, false},
+		{"--color=always overrides NO_COLOR", map[string]string{"NO_COLOR": "1", "FORCE_COLOR": "", "CLICOLOR_FORCE": ""}, []string{"list", "--project", "--color=always"}, true},
+		{"--color always before subcommand overrides NO_COLOR", map[string]string{"NO_COLOR": "1", "FORCE_COLOR": "", "CLICOLOR_FORCE": ""}, []string{"--color", "always", "list", "--project"}, true},
+		{"--color=never overrides FORCE_COLOR", map[string]string{"NO_COLOR": "", "FORCE_COLOR": "1"}, []string{"list", "--project", "--color=never"}, false},
+		{"--no-color beats --color=always", map[string]string{"NO_COLOR": "", "FORCE_COLOR": ""}, []string{"list", "--project", "--color=always", "--no-color"}, false},
+		{"--color=auto honors non-TTY", map[string]string{"NO_COLOR": "", "FORCE_COLOR": "", "CLICOLOR_FORCE": ""}, []string{"list", "--project", "--color=auto"}, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -386,9 +397,28 @@ func TestNoColorGlobalOptionAndErrorPath(t *testing.T) {
 	if code != 0 || errOut != "" {
 		t.Fatalf("build --help got (%d, %q, %q)", code, helpOut, errOut)
 	}
-	_, globalSection, hasGlobal := strings.Cut(helpOut, "GLOBAL OPTIONS:")
-	if !hasGlobal || !strings.Contains(globalSection, "--no-color") {
-		t.Fatalf("expected --no-color under GLOBAL OPTIONS in build --help:\n%s", helpOut)
+	_, optionsSection, hasOptions := strings.Cut(helpOut, "OPTIONS:")
+	if !hasOptions || !strings.Contains(optionsSection, "--color") || !strings.Contains(optionsSection, "--no-color") {
+		t.Fatalf("expected --color and --no-color under OPTIONS in build --help:\n%s", helpOut)
+	}
+	code, rootHelp, errOut := runInDir(t, dir, "--help")
+	if code != 0 || errOut != "" || !strings.Contains(rootHelp, "--color") || !strings.Contains(rootHelp, "--no-color") {
+		t.Fatalf("root --help missing --color/--no-color: (%d, %q, %q)", code, rootHelp, errOut)
+	}
+
+	code, _, errBogus := runInDir(t, dir, "list", "--project", "--color=bogus")
+	if code != 2 || !strings.Contains(errBogus, "invalid --color value") {
+		t.Fatalf("bogus --color got (code=%d, err=%q), want code 2", code, errBogus)
+	}
+	for _, emptyArgs := range [][]string{
+		{"list", "--project", "--color="},
+		{"--color=never", "list", "--project", "--color="},
+		{"--color=", "list", "--project"},
+	} {
+		ec, _, eErr := runInDir(t, dir, emptyArgs...)
+		if ec != 2 || !strings.Contains(eErr, "invalid --color value") {
+			t.Fatalf("%v got (code=%d, err=%q), want code 2", emptyArgs, ec, eErr)
+		}
 	}
 
 	missingCfg := filepath.Join(dir, "missing.yaml")
@@ -400,5 +430,203 @@ func TestNoColorGlobalOptionAndErrorPath(t *testing.T) {
 	code, _, errAsValue := runInDir(t, dir, "list", "--project", "--source-dir", "--no-color", "--config", missingCfg)
 	if code != 1 || !strings.Contains(errAsValue, "\x1b[") {
 		t.Fatalf("operational error with --no-color as flag value got (code=%d, err=%q), want code 1 with ANSI under FORCE_COLOR=1", code, errAsValue)
+	}
+
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv("FORCE_COLOR", "")
+	code, _, errForceFlag := runInDir(t, dir, "list", "--project", "--color=always", "--config", missingCfg)
+	if code != 1 || !strings.Contains(errForceFlag, "\x1b[") {
+		t.Fatalf("operational error with --color=always got (code=%d, err=%q), want code 1 with ANSI despite NO_COLOR=1", code, errForceFlag)
+	}
+}
+
+func TestJSONErrorEnvelopesAndForcedColorSanitization(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	missingCfg := filepath.Join(dir, "missing.yaml")
+
+	for _, tc := range []struct { //nolint:paralleltest // shares t.Chdir directory
+		name     string
+		args     []string
+		wantExit int
+		wantCode string
+		wantHint bool
+	}{
+		{"usage_unknown_flag", []string{"build", "--json", "--unknown-flag"}, 2, "usage_error", true},
+		{"usage_removed_build_check", []string{"build", "--json", "--check"}, 2, "usage_error", true},
+		{"usage_bogus_color", []string{"list", "--json", "--color=bogus"}, 2, "usage_error", true},
+		{"missing_config", []string{"list", "--project", "--json", "--config", missingCfg}, 1, "not_found", false},
+		{"init_invalid_name", []string{"init", "BAD_NAME", "--project", "--json"}, 2, "usage_error", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, errBuf bytes.Buffer
+			code := cli.Run(t.Context(), append([]string{"supagents"}, tc.args...), strings.NewReader(""), &out, &errBuf, "3.0.0")
+			if code != tc.wantExit || out.Len() != 0 {
+				t.Fatalf("%v got (code=%d, out=%q, err=%q), want exit %d and empty stdout", tc.args, code, out.String(), errBuf.String(), tc.wantExit)
+			}
+			var env struct {
+				ErrorCode string `json:"error_code"`
+				Message   string `json:"message"`
+				Hint      string `json:"hint"`
+			}
+			if err := json.Unmarshal(errBuf.Bytes(), &env); err != nil || env.ErrorCode != tc.wantCode || env.Message == "" {
+				t.Fatalf("%v unexpected error envelope: %v %+v (%q)", tc.args, err, env, errBuf.String())
+			}
+			if tc.wantHint && env.Hint == "" {
+				t.Fatalf("%v expected hint in envelope: %+v", tc.args, env)
+			}
+		})
+	}
+
+	// Flag value "--json" must NOT activate JSON error envelope.
+	var pOut, pErr bytes.Buffer
+	pCode := cli.Run(t.Context(), []string{"supagents", "build", "--source-dir", "--json", "extra"}, strings.NewReader(""), &pOut, &pErr, "3.0.0")
+	if pCode != 2 || pOut.Len() != 0 || !strings.HasPrefix(pErr.String(), "supagents: ") {
+		t.Fatalf("--source-dir --json got (%d, %q, %q), want plain exit 2", pCode, pOut.String(), pErr.String())
+	}
+
+	// Forced ANSI color on non-TTY must still escape untrusted control/bidi runes in diffs.
+	srcDir := filepath.Join(dir, ".agents", "supagents")
+	if err := os.MkdirAll(srcDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "agent.md"), []byte("---\nname: agent\nCLAUDE: {}\n---\nBody \x1b[31m\u202espoof\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var dOut, dErr bytes.Buffer
+	t.Setenv("FORCE_COLOR", "1")
+	t.Setenv("NO_COLOR", "")
+	dCode := cli.Run(t.Context(), []string{"supagents", "build", "--project", "--diff", "--color=always"}, strings.NewReader(""), &dOut, &dErr, "3.0.0")
+	if dCode != 0 {
+		t.Fatalf("diff failed: %d %s", dCode, dErr.String())
+	}
+	if strings.Contains(dOut.String(), "\x1b[31m") || strings.Contains(dOut.String(), "\u202e") {
+		t.Fatalf("raw escape/bidi leaked into forced-color diff: %q", dOut.String())
+	}
+	if !strings.Contains(dOut.String(), `\x1b[31m`) || !strings.Contains(dOut.String(), `\u202E`) {
+		t.Fatalf("expected escaped sequences in forced-color diff: %q", dOut.String())
+	}
+
+	// Clean with warning-bearing source returns JSON conflict envelope and blocks deletion.
+	if err := os.WriteFile(filepath.Join(srcDir, "agent.md"), []byte("---\nname: agent\nCLAUDE: {}\nCLAUD: {}\n---\nBody.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, cOut, cErr := runInDir(t, dir, "clean", "--project", "--json")
+	if code != 1 || cOut != "" || !strings.Contains(cErr, `"error_code":"conflict"`) {
+		t.Fatalf("clean warning JSON got (%d, %q, %q), want conflict envelope", code, cOut, cErr)
+	}
+
+	// /dev/null must not be treated as a TTY for interactive consent.
+	if devNull, err := os.Open(os.DevNull); err == nil {
+		defer func() { _ = devNull.Close() }()
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+		gSrcDir := filepath.Join(home, ".agents", "supagents")
+		_ = os.MkdirAll(gSrcDir, 0o700)
+		gSrc := filepath.Join(gSrcDir, "a.md")
+		_ = os.WriteFile(gSrc, []byte("---\nname: a\nCLAUDE: {}\n---\nBody.\n"), 0o600)
+		emptyWork := t.TempDir()
+		t.Chdir(emptyWork)
+		var gOut, gErr bytes.Buffer
+		if gc := cli.Run(t.Context(), []string{"supagents", "build"}, devNull, &gOut, &gErr, "3.0.0"); gc != 0 {
+			t.Fatalf("global build failed: %d %s", gc, gErr.String())
+		}
+		_ = os.Remove(gSrc)
+		gOut.Reset()
+		gErr.Reset()
+		if gc := cli.Run(t.Context(), []string{"supagents", "clean", "--json"}, devNull, &gOut, &gErr, "3.0.0"); gc != 1 || gOut.Len() != 0 || !strings.Contains(gErr.String(), `"error_code":"conflict"`) {
+			t.Fatalf("clean with /dev/null stdin got (%d, %q, %q), want conflict refusal", gc, gOut.String(), gErr.String())
+		}
+	}
+}
+
+func TestPartialMutationEmitsJSONOnMidRunError(t *testing.T) { //nolint:paralleltest // runInDir calls t.Chdir
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not enforce POSIX 0o500 directory permissions")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses directory mode 0o500 permissions")
+	}
+
+	// Build: AGY writes first (alphabetical), CLAUDE fails mid-run on read-only dir.
+	dir := t.TempDir()
+	srcDir := filepath.Join(dir, ".agents", "supagents")
+	if err := os.MkdirAll(srcDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "agent.md"), []byte("---\nname: agent\ndescription: d\nAGY: {}\nCLAUDE: {}\n---\nBody.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	claudeDir := filepath.Join(dir, ".claude", "agents")
+	if err := os.MkdirAll(claudeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(claudeDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(claudeDir, 0o700) })
+
+	code, out, errOut := runInDir(t, dir, "build", "--project", "--json")
+	if code != 1 {
+		t.Fatalf("build partial failure exit = %d, want 1 (out=%q, err=%q)", code, out, errOut)
+	}
+	var buildPayload struct {
+		OK      bool     `json:"ok"`
+		Command string   `json:"command"`
+		Written []string `json:"written"`
+		Errors  []struct {
+			Source  string `json:"source"`
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	if err := json.Unmarshal([]byte(out), &buildPayload); err != nil {
+		t.Fatalf("expected valid partial JSON on stdout after partial write, got err=%v out=%q", err, out)
+	}
+	if buildPayload.OK || buildPayload.Command != "build" || len(buildPayload.Written) != 1 || len(buildPayload.Errors) == 0 {
+		t.Fatalf("unexpected partial build JSON payload: %+v", buildPayload)
+	}
+
+	// Clean: build both targets, delete source, lock .claude/agents so AGY unlinks and CLAUDE fails.
+	dir2 := t.TempDir()
+	srcDir2 := filepath.Join(dir2, ".agents", "supagents")
+	if err := os.MkdirAll(srcDir2, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	srcFile2 := filepath.Join(srcDir2, "agent.md")
+	if err := os.WriteFile(srcFile2, []byte("---\nname: agent\ndescription: d\nAGY: {}\nCLAUDE: {}\n---\nBody.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if c, _, e := runInDir(t, dir2, "build", "--project"); c != 0 {
+		t.Fatalf("setup build failed: %d %s", c, e)
+	}
+	if err := os.Remove(srcFile2); err != nil {
+		t.Fatal(err)
+	}
+	claudeDir2 := filepath.Join(dir2, ".claude", "agents")
+	if err := os.Chmod(claudeDir2, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(claudeDir2, 0o700) })
+
+	code, out, errOut = runInDir(t, dir2, "clean", "--project", "--json")
+	if code != 1 {
+		t.Fatalf("clean partial failure exit = %d, want 1 (out=%q, err=%q)", code, out, errOut)
+	}
+	var cleanPayload struct {
+		OK      bool     `json:"ok"`
+		Command string   `json:"command"`
+		Removed []string `json:"removed"`
+		Errors  []struct {
+			Source  string `json:"source"`
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	if err := json.Unmarshal([]byte(out), &cleanPayload); err != nil {
+		t.Fatalf("expected valid partial JSON on stdout after partial clean, got err=%v out=%q", err, out)
+	}
+	if cleanPayload.OK || cleanPayload.Command != "clean" || len(cleanPayload.Removed) != 1 || len(cleanPayload.Errors) == 0 {
+		t.Fatalf("unexpected partial clean JSON payload: %+v", cleanPayload)
 	}
 }

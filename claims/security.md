@@ -49,6 +49,10 @@ Status: [implemented]
 
 Default project output directories that traverse a symlink escaping project scope abort build, check, and clean.
 
+Steps:
+
+- [x] Reject absolute OUTPUT dotdot traversal through symlinks
+
 Metadata:
 
 - Source: [`claim_security_test.go`](../claim_security_test.go)

@@ -9,7 +9,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	supagents "github.com/fmind/supagents/v3"
+	supagents "github.com/fmind/supagents/v4"
 )
 
 func TestDefaultTargets(t *testing.T) {
@@ -111,6 +111,8 @@ func TestLoadConfigOverridesAndValidation(t *testing.T) {
 		{"empty_format", "targets:\n  CODEX:\n    format: \"\"\n", "format"},
 		{"duplicate_top_targets", "targets:\n  CLAUDE:\n    project_path: .a\ntargets:\n  CODEX:\n    project_path: .b\n", "duplicate"},
 		{"control_chars_path", "targets:\n  CLAUDE:\n    project_path: \".a\\x1b[31m\"\n", "control"},
+		{"control_chars_target_name", "targets:\n  \"EVIL\\nTOOL\":\n    global_path: ~/.e\n    project_path: .e\n", "control"},
+		{"whitespace_target_name", "targets:\n  \" BAD\":\n    global_path: ~/.e\n    project_path: .e\n", "whitespace"},
 	}
 	for _, tc := range badCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -202,5 +204,29 @@ func TestOutputDirLazyHomeExpansion(t *testing.T) {
 	got, err := supagents.OutputDir(tc, supagents.ScopeGlobal, t.TempDir())
 	if err != nil || got != filepath.Join(home, ".foo") {
 		t.Fatalf("global OutputDir = (%q, %v)", got, err)
+	}
+}
+
+func TestInvalidScopeAndTargetNameFailClosed(t *testing.T) {
+	t.Parallel()
+	cwd := t.TempDir()
+	tc := supagents.TargetConfig{GlobalPath: "~/.foo", ProjectPath: ".foo"}
+	for _, bad := range []supagents.Scope{"PROJECT", "local", "global "} {
+		if _, err := supagents.ScopeRootDir(bad, cwd); err == nil {
+			t.Errorf("ScopeRootDir(%q) should fail", bad)
+		}
+		if _, err := supagents.SourceRoot(bad, cwd); err == nil {
+			t.Errorf("SourceRoot(%q) should fail", bad)
+		}
+		if _, err := supagents.OutputDir(tc, bad, cwd); err == nil {
+			t.Errorf("OutputDir(%q) should fail", bad)
+		}
+	}
+	for _, badName := range []string{"EVIL\nTOOL", "BAD NAME", " CLAUDE", "CLAUDE\x1b"} {
+		if _, err := supagents.NewConfig(map[string]supagents.TargetConfig{
+			badName: {GlobalPath: "~/.x", ProjectPath: ".x"},
+		}, nil); err == nil {
+			t.Errorf("NewConfig(%q) should fail", badName)
+		}
 	}
 }

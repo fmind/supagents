@@ -14,8 +14,8 @@ import (
 
 	"go.yaml.in/yaml/v4"
 
-	"github.com/fmind/supagents/v3/internal/frontmatter"
-	"github.com/fmind/supagents/v3/internal/fsutil"
+	"github.com/fmind/supagents/v4/internal/frontmatter"
+	"github.com/fmind/supagents/v4/internal/fsutil"
 )
 
 // PathError pairs a failing filesystem path with a human-readable diagnostic.
@@ -102,8 +102,9 @@ func parseTargetBlock(name string, value *yaml.Node, src *Source) *TargetBlock {
 		}
 		switch key {
 		case "OUTPUT":
-			if vNode.Kind != yaml.ScalarNode || vNode.Tag != "!!str" || strings.TrimSpace(vNode.Value) == "" || fsutil.HasControlChars(vNode.Value) {
-				src.Errors = append(src.Errors, fmt.Sprintf("directive 'OUTPUT' in target %q must be a non-empty path string without control characters; skipping this target's emit", name))
+			if vNode.Kind != yaml.ScalarNode || vNode.Tag != "!!str" || strings.TrimSpace(vNode.Value) == "" ||
+				fsutil.HasControlChars(vNode.Value) || strings.HasSuffix(vNode.Value, "/") || strings.HasSuffix(vNode.Value, `\`) {
+				src.Errors = append(src.Errors, fmt.Sprintf("directive 'OUTPUT' in target %q must be a non-empty file path string without control characters or trailing separator; skipping this target's emit", name))
 				return nil
 			}
 			tb.Output = vNode.Value
@@ -405,66 +406,85 @@ func dedupStrings(a, b []string) []string {
 	return out
 }
 
-func getRawSource(path, root string, knownTargets map[string]bool, cache map[string]cachedRaw, isPart bool, allowedRoot string) (cachedRaw, error) {
-	if !isPart {
-		return parseSingle(path, root, knownTargets, false, allowedRoot)
-	}
-	isLink, err := fsutil.IsSymlink(path)
-	if err != nil {
-		return cachedRaw{}, err
-	}
-	if isLink {
-		return cachedRaw{}, &frontmatter.ParseError{Message: "refusing symlinked partial: " + filepath.Base(path)}
-	}
-	resolved, err := fsutil.ResolvePath(path)
-	if err != nil {
-		return cachedRaw{}, err
-	}
-	if cached, ok := cache[resolved]; ok {
-		return cached, nil
-	}
-	parsed, err := parseSingle(path, root, knownTargets, true, allowedRoot)
-	if err != nil {
-		return cachedRaw{}, err
-	}
-	cache[resolved] = parsed
-	return parsed, nil
+const (
+	stateUnvisited uint8 = iota
+	stateVisiting
+	stateDone
+	stateFailed
+)
+
+type partialResolver struct {
+	root         string
+	knownTargets map[string]bool
+	allowedRoot  string
+	rawCache     map[string]cachedRaw
+	rawByPath    map[string]string
+	partialSet   map[string]bool
+	state        map[string]uint8
+	fatalErrors  []PathError
 }
 
-func visitPartial(
-	partialPath, root string,
-	knownTargets map[string]bool,
-	cache map[string]cachedRaw,
-	failedPartials map[string]bool,
-	visiting []string,
-	seen map[string]bool,
-	ordered *[]*Source,
-	allowedRoot string,
-) error {
-	if failedPartials[partialPath] {
-		return &frontmatter.InheritedPartialError{Message: "inherited partial failed: " + filepath.Base(partialPath)}
+func newPartialResolver(root string, knownTargets map[string]bool, allowedRoot string) *partialResolver {
+	return &partialResolver{
+		root:         root,
+		knownTargets: knownTargets,
+		allowedRoot:  allowedRoot,
+		rawCache:     make(map[string]cachedRaw),
+		rawByPath:    make(map[string]string),
+		partialSet:   make(map[string]bool),
+		state:        make(map[string]uint8),
 	}
-	isLink, err := fsutil.IsSymlink(partialPath)
+}
+
+func (r *partialResolver) fail(ppath, msg string) {
+	r.fatalErrors = append(r.fatalErrors, PathError{Path: ppath, Message: msg})
+	r.state[ppath] = stateFailed
+}
+
+func (r *partialResolver) loadPartial(ppath string) (resolved string, raw cachedRaw, err error) {
+	isLink, err := fsutil.IsSymlink(ppath)
 	if err != nil {
-		return err
+		return "", cachedRaw{}, err
 	}
-	if !isLink {
-		info, statErr := os.Stat(partialPath)
-		if statErr != nil || !info.Mode().IsRegular() {
-			return &frontmatter.ParseError{Message: "extended partial does not exist: " + filepath.Base(partialPath)}
+	if isLink {
+		return "", cachedRaw{}, &frontmatter.ParseError{Message: "refusing symlinked partial: " + filepath.Base(ppath)}
+	}
+	info, statErr := os.Stat(ppath)
+	if statErr != nil {
+		if errors.Is(statErr, os.ErrNotExist) {
+			return "", cachedRaw{}, &frontmatter.ParseError{Message: "extended partial does not exist: " + filepath.Base(ppath)}
 		}
+		return "", cachedRaw{}, statErr
 	}
-	raw, err := getRawSource(partialPath, root, knownTargets, cache, true, allowedRoot)
+	if !info.Mode().IsRegular() {
+		return "", cachedRaw{}, &frontmatter.ParseError{Message: "partial is not a regular file: " + filepath.Base(ppath)}
+	}
+	resolved, err = fsutil.ResolvePath(ppath)
+	if err != nil {
+		return "", cachedRaw{}, err
+	}
+	if cached, ok := r.rawCache[resolved]; ok {
+		return resolved, cached, nil
+	}
+	parsed, err := parseSingle(ppath, r.root, r.knownTargets, true, r.allowedRoot)
+	if err != nil {
+		return "", cachedRaw{}, err
+	}
+	r.rawCache[resolved] = parsed
+	return resolved, parsed, nil
+}
+
+func (r *partialResolver) collectAncestors(ppath string, visiting []string, seen map[string]bool, ordered *[]*Source) error {
+	if r.state[ppath] == stateFailed {
+		return &frontmatter.InheritedPartialError{Message: "inherited partial failed: " + filepath.Base(ppath)}
+	}
+	resolved, raw, err := r.loadPartial(ppath)
 	if err != nil {
 		return err
 	}
-	resolved, err := fsutil.ResolvePath(partialPath)
-	if err != nil {
-		return err
-	}
-	if slices.Contains(visiting, resolved) {
-		cycle := make([]string, 0, len(visiting)+1)
-		for _, p := range visiting {
+	if idx := slices.Index(visiting, resolved); idx >= 0 {
+		cycle := make([]string, 0, len(visiting[idx:])+1)
+		for _, p := range visiting[idx:] {
 			cycle = append(cycle, filepath.Base(p))
 		}
 		cycle = append(cycle, filepath.Base(resolved))
@@ -475,7 +495,7 @@ func visitPartial(
 	}
 	nextVisiting := append(slices.Clone(visiting), resolved)
 	for _, ref := range raw.extends {
-		if err := visitPartial(filepath.Join(root, ref), root, knownTargets, cache, failedPartials, nextVisiting, seen, ordered, allowedRoot); err != nil {
+		if err := r.collectAncestors(filepath.Join(r.root, ref), nextVisiting, seen, ordered); err != nil {
 			return err
 		}
 	}
@@ -484,24 +504,9 @@ func visitPartial(
 	return nil
 }
 
-// ResolveInheritance parses path and applies deduplicated post-order extends ancestors.
-func ResolveInheritance(
-	path, root string,
-	knownTargets map[string]bool,
-	partial bool,
-	rawCache map[string]cachedRaw,
-	failedPartials map[string]bool,
-	allowedRoot string,
-) (*Source, error) {
-	if rawCache == nil {
-		rawCache = make(map[string]cachedRaw)
-	}
-	rawLeaf, err := getRawSource(path, root, knownTargets, rawCache, partial, allowedRoot)
-	if err != nil {
-		return nil, err
-	}
-	if len(rawLeaf.extends) == 0 {
-		return rawLeaf.src, nil
+func (r *partialResolver) mergeChain(path string, raw cachedRaw, partial bool) (*Source, error) {
+	if len(raw.extends) == 0 {
+		return raw.src, nil
 	}
 	resolvedLeaf, err := fsutil.ResolvePath(path)
 	if err != nil {
@@ -510,8 +515,8 @@ func ResolveInheritance(
 	visiting := []string{resolvedLeaf}
 	seen := make(map[string]bool)
 	var ancestors []*Source
-	for _, ref := range rawLeaf.extends {
-		if err := visitPartial(filepath.Join(root, ref), root, knownTargets, rawCache, failedPartials, visiting, seen, &ancestors, allowedRoot); err != nil {
+	for _, ref := range raw.extends {
+		if err := r.collectAncestors(filepath.Join(r.root, ref), visiting, seen, &ancestors); err != nil {
 			return nil, err
 		}
 	}
@@ -522,7 +527,7 @@ func ResolveInheritance(
 			return nil, err
 		}
 	}
-	merged, err := MergeSources(acc, rawLeaf.src, partial)
+	merged, err := MergeSources(acc, raw.src, partial)
 	if err != nil {
 		return nil, err
 	}
@@ -530,6 +535,73 @@ func ResolveInheritance(
 		return nil, &frontmatter.ParseError{Message: "body must contain non-whitespace content"}
 	}
 	return merged, nil
+}
+
+func (r *partialResolver) validateOne(ppath string, stack []string) {
+	switch r.state[ppath] {
+	case stateDone, stateFailed:
+		return
+	case stateVisiting:
+		idx := max(slices.Index(stack, ppath), 0)
+		cycle := stack[idx:]
+		names := make([]string, 0, len(cycle)+1)
+		for _, p := range cycle {
+			names = append(names, filepath.Base(p))
+		}
+		names = append(names, filepath.Base(ppath))
+		r.fail(cycle[0], "cyclic partial inheritance: "+strings.Join(names, " -> "))
+		for _, p := range cycle {
+			r.state[p] = stateFailed
+		}
+		return
+	}
+	resolved, ok := r.rawByPath[ppath]
+	if !ok {
+		return
+	}
+	raw := r.rawCache[resolved]
+	r.state[ppath] = stateVisiting
+	nextStack := append(slices.Clone(stack), ppath)
+	for _, ref := range raw.extends {
+		parent := filepath.Join(r.root, ref)
+		if r.partialSet[parent] {
+			r.validateOne(parent, nextStack)
+		}
+		if r.state[parent] == stateFailed {
+			r.state[ppath] = stateFailed
+			return
+		}
+	}
+	if _, err := r.mergeChain(ppath, raw, true); err != nil {
+		r.fail(ppath, err.Error())
+		return
+	}
+	r.state[ppath] = stateDone
+}
+
+func (r *partialResolver) validateAll(partialPaths []string) {
+	for _, ppath := range partialPaths {
+		r.partialSet[ppath] = true
+		resolved, _, err := r.loadPartial(ppath)
+		if err != nil {
+			r.fail(ppath, err.Error())
+			continue
+		}
+		r.rawByPath[ppath] = resolved
+	}
+	for _, ppath := range partialPaths {
+		if r.state[ppath] == stateUnvisited {
+			r.validateOne(ppath, nil)
+		}
+	}
+}
+
+func (r *partialResolver) resolveSource(path string) (*Source, error) {
+	raw, err := parseSingle(path, r.root, r.knownTargets, false, r.allowedRoot)
+	if err != nil {
+		return nil, err
+	}
+	return r.mergeChain(path, raw, false)
 }
 
 func resolveCollectRoot(scopeDir, srcRoot string, explicitSourceDir, requireExists bool) (root, allowedRoot string, errs []PathError) {
@@ -589,99 +661,6 @@ func checkScopedSourceDir(scopeDir, srcRoot string, requireExists bool) error {
 	return nil
 }
 
-func validatePartialPostorder(
-	ppath, root string,
-	knownTargets map[string]bool,
-	rawCache map[string]cachedRaw,
-	partialSet map[string]bool,
-	failed map[string]bool,
-	validated map[string]bool,
-	fatalErrors *[]PathError,
-	stack []string,
-	allowedRoot string,
-) {
-	if failed[ppath] || validated[ppath] {
-		return
-	}
-	resolved, err := fsutil.ResolvePath(ppath)
-	if err != nil {
-		*fatalErrors = append(*fatalErrors, PathError{Path: ppath, Message: err.Error()})
-		failed[ppath] = true
-		return
-	}
-	raw := rawCache[resolved]
-	for _, ref := range raw.extends {
-		parent := filepath.Join(root, ref)
-		if idx := slices.Index(stack, parent); idx >= 0 {
-			cyclePaths := stack[idx:]
-			names := make([]string, 0, len(cyclePaths)+1)
-			for _, p := range cyclePaths {
-				names = append(names, filepath.Base(p))
-			}
-			names = append(names, filepath.Base(parent))
-			*fatalErrors = append(*fatalErrors, PathError{
-				Path:    cyclePaths[0],
-				Message: "cyclic partial inheritance: " + strings.Join(names, " -> "),
-			})
-			for _, p := range cyclePaths {
-				failed[p] = true
-			}
-			return
-		}
-		if partialSet[parent] {
-			validatePartialPostorder(parent, root, knownTargets, rawCache, partialSet, failed, validated, fatalErrors, append(slices.Clone(stack), parent), allowedRoot)
-		}
-		if failed[parent] {
-			failed[ppath] = true
-			return
-		}
-	}
-	if _, err := ResolveInheritance(ppath, root, knownTargets, true, rawCache, failed, allowedRoot); err != nil {
-		*fatalErrors = append(*fatalErrors, PathError{Path: ppath, Message: err.Error()})
-		failed[ppath] = true
-		return
-	}
-	validated[ppath] = true
-}
-
-func validatePartials(partialPaths []string, root string, knownTargets map[string]bool, allowedRoot string, fatalErrors *[]PathError) (map[string]cachedRaw, map[string]bool) {
-	rawCache := make(map[string]cachedRaw, len(partialPaths))
-	failed := make(map[string]bool)
-	partialSet := make(map[string]bool, len(partialPaths))
-	for _, ppath := range partialPaths {
-		partialSet[ppath] = true
-		isLink, err := fsutil.IsSymlink(ppath)
-		if err != nil {
-			*fatalErrors = append(*fatalErrors, PathError{Path: ppath, Message: err.Error()})
-			failed[ppath] = true
-			continue
-		}
-		if isLink {
-			*fatalErrors = append(*fatalErrors, PathError{Path: ppath, Message: "refusing symlinked partial: " + filepath.Base(ppath)})
-			failed[ppath] = true
-			continue
-		}
-		parsed, err := parseSingle(ppath, root, knownTargets, true, allowedRoot)
-		if err != nil {
-			*fatalErrors = append(*fatalErrors, PathError{Path: ppath, Message: err.Error()})
-			failed[ppath] = true
-			continue
-		}
-		resolved, err := fsutil.ResolvePath(ppath)
-		if err != nil {
-			*fatalErrors = append(*fatalErrors, PathError{Path: ppath, Message: err.Error()})
-			failed[ppath] = true
-			continue
-		}
-		rawCache[resolved] = parsed
-	}
-	validated := make(map[string]bool, len(partialPaths))
-	for _, ppath := range partialPaths {
-		validatePartialPostorder(ppath, root, knownTargets, rawCache, partialSet, failed, validated, fatalErrors, []string{ppath}, allowedRoot)
-	}
-	return rawCache, failed
-}
-
 // Collect parses every concrete source and _*.md partial in srcRoot.
 func Collect(scopeDir, srcRoot string, explicitSourceDir bool, knownTargets map[string]bool, requireExists bool) ([]*Source, []string, []PathError) {
 	root, allowedRoot, rootErrs := resolveCollectRoot(scopeDir, srcRoot, explicitSourceDir, requireExists)
@@ -701,19 +680,19 @@ func Collect(scopeDir, srcRoot string, explicitSourceDir bool, knownTargets map[
 	if err != nil {
 		return nil, nil, []PathError{{Path: root, Message: err.Error()}}
 	}
-	var fatalErrors []PathError
-	rawCache, failedPartials := validatePartials(partialPaths, root, knownTargets, allowedRoot, &fatalErrors)
+	resolver := newPartialResolver(root, knownTargets, allowedRoot)
+	resolver.validateAll(partialPaths)
 	var out []*Source
 	for _, path := range paths {
-		src, err := ResolveInheritance(path, root, knownTargets, false, rawCache, failedPartials, allowedRoot)
+		src, err := resolver.resolveSource(path)
 		if err != nil {
 			if _, ok := errors.AsType[*frontmatter.InheritedPartialError](err); ok {
 				continue
 			}
-			fatalErrors = append(fatalErrors, PathError{Path: path, Message: err.Error()})
+			resolver.fatalErrors = append(resolver.fatalErrors, PathError{Path: path, Message: err.Error()})
 			continue
 		}
 		out = append(out, src)
 	}
-	return out, partialPaths, fatalErrors
+	return out, partialPaths, resolver.fatalErrors
 }

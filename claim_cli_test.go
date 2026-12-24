@@ -28,7 +28,7 @@ func TestClaimCLIExitCodesAndHelp(t *testing.T) {
 		if res := runCLI(c, dir, nil); res.code != 2 || res.stdout != "" {
 			c.Fatalf("bare got code=%d out=%q", res.code, res.stdout)
 		}
-		if res := runCLI(c, dir, nil, "--version"); res.code != 0 || !strings.HasPrefix(strings.TrimSpace(res.stdout), "supagents ") {
+		if res := runCLI(c, dir, nil, "--version"); res.code != 0 || !strings.HasPrefix(strings.TrimSpace(res.stdout), "supagents version ") {
 			c.Fatalf("version got code=%d out=%q", res.code, res.stdout)
 		}
 		if res := runCLI(c, dir, nil, "--help"); res.code != 0 || !strings.Contains(res.stdout, "build") {
@@ -65,6 +65,31 @@ func TestClaimCLIJSONAndEnvOverrides(t *testing.T) {
 			"SUPAGENTS_CONFIG=" + cfg,
 			"SUPAGENTS_SOURCE_DIR=" + srcDir,
 		}
+		initRes := runCLI(c, dir, env, "init", "draft", "--project", "-t", "claude", "--dry-run", "--json")
+		if initRes.code != 0 {
+			c.Fatalf("init exit %d: %s", initRes.code, initRes.stderr)
+		}
+		var initPayload map[string]any
+		if err := json.Unmarshal([]byte(initRes.stdout), &initPayload); err != nil {
+			c.Fatalf("invalid init JSON: %v\n%s", err, initRes.stdout)
+		}
+		dryRun, _ := initPayload["dry_run"].(bool)
+		if ok, _ := initPayload["ok"].(bool); !ok || initPayload["command"] != "init" || !dryRun {
+			c.Fatalf("unexpected init envelope: %+v", initPayload)
+		}
+
+		badRes := runCLI(c, dir, env, "build", "--project", "--json", "--unknown-flag")
+		if badRes.code != 2 || badRes.stdout != "" {
+			c.Fatalf("bad --json got code=%d stdout=%q stderr=%q", badRes.code, badRes.stdout, badRes.stderr)
+		}
+		var errEnv map[string]any
+		if err := json.Unmarshal([]byte(badRes.stderr), &errEnv); err != nil {
+			c.Fatalf("invalid stderr JSON error envelope: %v\n%s", err, badRes.stderr)
+		}
+		if errEnv["error_code"] != "usage_error" || errEnv["message"] == "" {
+			c.Fatalf("unexpected error envelope: %+v", errEnv)
+		}
+
 		res := runCLI(c, dir, env, "build", "--project", "--strict", "--json")
 		if res.code != 0 {
 			c.Fatalf("build exit %d: %s", res.code, res.stderr)

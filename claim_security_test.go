@@ -62,9 +62,7 @@ func TestClaimRejectsSymlinkOutputDirEscapingScope(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(repo, ".claude"), 0o700); err != nil {
 			c.Fatal(err)
 		}
-		if err := os.Symlink(outside, filepath.Join(repo, ".claude", "agents")); err != nil {
-			c.Fatal(err)
-		}
+		symlinkOrSkip(c, outside, filepath.Join(repo, ".claude", "agents"))
 
 		for _, cmd := range [][]string{
 			{"build", "--project", "--strict"},
@@ -79,6 +77,24 @@ func TestClaimRejectsSymlinkOutputDirEscapingScope(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(outside, "agent.md")); !os.IsNotExist(err) {
 			c.Fatalf("must not write outside scope")
 		}
+
+		c.Step("Reject absolute OUTPUT dotdot traversal through symlinks", func() {
+			sub := filepath.Join(repo, ".claude", "sub")
+			if err := os.MkdirAll(sub, 0o700); err != nil {
+				c.Fatal(err)
+			}
+			link := filepath.Join(outside, "link")
+			symlinkOrSkip(c, sub, link)
+			writeClaimFile(c, filepath.Join(repo, ".agents", "supagents", "agent.md"),
+				"---\nname: agent\nCLAUDE:\n  OUTPUT: "+link+"/../escaped.md\n---\nReview.\n")
+			res := runCLI(c, repo, nil, "build", "--project", "--allow-custom-output")
+			if res.code != 1 {
+				c.Fatalf("dotdot OUTPUT got code=%d err=%q, want 1", res.code, res.stderr)
+			}
+			if _, err := os.Stat(filepath.Join(outside, "escaped.md")); !os.IsNotExist(err) {
+				c.Fatalf("dotdot OUTPUT wrote outside scope")
+			}
+		})
 	})
 }
 

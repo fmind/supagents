@@ -1,8 +1,11 @@
 package render_test
 
 import (
+	"errors"
+	"fmt"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,8 +15,8 @@ import (
 	"github.com/pelletier/go-toml/v2"
 	"go.yaml.in/yaml/v4"
 
-	"github.com/fmind/supagents/v3/internal/frontmatter"
-	"github.com/fmind/supagents/v3/internal/render"
+	"github.com/fmind/supagents/v4/internal/frontmatter"
+	"github.com/fmind/supagents/v4/internal/render"
 )
 
 func TestMarkerAndHasMarker(t *testing.T) {
@@ -231,6 +234,119 @@ func TestOutputDiff(t *testing.T) {
 	}
 	if !strings.Contains(delDiff, "+++ /dev/null\n") {
 		t.Fatalf("unexpected delete diff:\n%s", delDiff)
+	}
+}
+
+func TestOutputDiffInScopeAndOwned(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	scope := filepath.Join(base, "repo")
+	outside := filepath.Join(base, "outside")
+	if err := os.MkdirAll(scope, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	owned := filepath.Join(scope, "owned.md")
+	marker, err := render.MarkerLine("a.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(owned, []byte("---\n"+marker+"\n---\nold\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unowned := filepath.Join(scope, "unowned.md")
+	if err := os.WriteFile(unowned, []byte("handwritten\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ext := filepath.Join(outside, "ext.md")
+	if err := os.WriteFile(ext, []byte("---\n"+marker+"\n---\nsecret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checkOwned := func(s string) error {
+		if !render.HasMarker(s) {
+			return errors.New("not owned")
+		}
+		return nil
+	}
+	if _, err := render.OutputDiffInScope(scope, ext, "new\n", checkOwned); err == nil {
+		t.Fatal("OutputDiffInScope must refuse out-of-scope file")
+	}
+	if _, err := render.OutputDiffInScope(scope, unowned, "new\n", checkOwned); err == nil || !strings.Contains(err.Error(), "not owned") {
+		t.Fatalf("OutputDiffInScope must refuse unowned file, got %v", err)
+	}
+	diff, err := render.OutputDiffInScope(scope, owned, "---\n"+marker+"\n---\nnew\n", checkOwned)
+	if err != nil || !strings.Contains(diff, "-old\n+new\n") {
+		t.Fatalf("OutputDiffInScope(owned) = (%q, %v)", diff, err)
+	}
+}
+
+func TestUnifiedDiffMyersEdgesAndParity(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name, old, new, want string
+	}{
+		{"identical", "a\nb\n", "a\nb\n", ""},
+		{"create", "", "first\nsecond\n", "--- a/f\n+++ b/f\n@@ -0,0 +1,2 @@\n+first\n+second\n"},
+		{"delete", "only\n", "", "--- a/f\n+++ b/f\n@@ -1 +0,0 @@\n-only\n"},
+		{"no_nl_added", "hello", "hello\n", "--- a/f\n+++ b/f\n@@ -1 +1 @@\n-hello\n\\ No newline at end of file\n+hello\n"},
+		{"no_nl_removed", "hello\n", "hello", "--- a/f\n+++ b/f\n@@ -1 +1 @@\n-hello\n+hello\n\\ No newline at end of file\n"},
+		{
+			"two_hunks",
+			"1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n",
+			"1\nTWO\n3\n4\n5\n6\n7\n8\n9\n10\nELEVEN\n12\n",
+			"--- a/f\n+++ b/f\n@@ -1,5 +1,5 @@\n 1\n-2\n+TWO\n 3\n 4\n 5\n@@ -8,5 +8,5 @@\n 8\n 9\n 10\n-11\n+ELEVEN\n 12\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := render.UnifiedDiff("a/f", "b/f", tc.old, tc.new); got != tc.want {
+				t.Fatalf("got:\n%q\nwant:\n%q", got, tc.want)
+			}
+		})
+	}
+
+	var oldB, newB strings.Builder
+	oldB.WriteString("prefix\n")
+	newB.WriteString("prefix\n")
+	for i := range 700 {
+		fmt.Fprintf(&oldB, "old-line-%d\n", i)
+		fmt.Fprintf(&newB, "new-line-%d\n", i)
+		if i == 350 {
+			oldB.WriteString("mid-anchor\n")
+			newB.WriteString("mid-anchor\n")
+		}
+	}
+	oldB.WriteString("suffix\n")
+	newB.WriteString("suffix\n")
+	large := render.UnifiedDiff("a/big", "b/big", oldB.String(), newB.String())
+	if !strings.Contains(large, "-mid-anchor\n") || !strings.Contains(large, "+mid-anchor\n") || !strings.Contains(large, "@@ -1,703 +1,703 @@") {
+		t.Fatalf("expected coarse fallback hunk for large diff")
+	}
+
+	if diffBin, err := exec.LookPath("diff"); err == nil {
+		tmp := t.TempDir()
+		oldP := filepath.Join(tmp, "old")
+		newP := filepath.Join(tmp, "new")
+		oldS := "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nm\nn\n"
+		newS := "a\nB1\nB2\nc\nd\ne\nf\ng\nh\nj\nk\nl\nM\nn\no\n"
+		if err := os.WriteFile(oldP, []byte(oldS), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(newP, []byte(newS), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, runErr := exec.CommandContext(t.Context(), diffBin, "-u", "-L", "a/f", "-L", "b/f", oldP, newP).Output()
+		if runErr != nil {
+			if exitErr, ok := errors.AsType[*exec.ExitError](runErr); !ok || exitErr.ExitCode() != 1 {
+				t.Fatalf("system diff failed: %v", runErr)
+			}
+		}
+		if got := render.UnifiedDiff("a/f", "b/f", oldS, newS); got != string(out) {
+			t.Fatalf("UnifiedDiff mismatch vs diff -u:\ngot:\n%s\nwant:\n%s", got, out)
+		}
 	}
 }
 

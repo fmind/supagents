@@ -6,7 +6,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/fmind/supagents/v3/internal/checkhosts"
+	"github.com/fmind/supagents/v4/internal/checkhosts"
 )
 
 func TestHosts(t *testing.T) {

@@ -11,7 +11,7 @@ Supagents maintains shared subagent instructions across AI coding tools by compi
 ## Safety invariants
 
 - **Ownership markers**: Only regular files bearing the generated ownership marker comment are overwritten or removed. Handwritten files, binaries, directories, FIFOs, oversized files, and symlinks fail closed.
-- **Scope confinement**: Sources, partials, and outputs stay within the selected project or global scope. Symlinked default project directories and escaping `OUTPUT` directives fail before any writes.
+- **Scope confinement**: Sources, partials, and outputs stay within the selected project or global scope. Symlinked default project directories, reparse points, and escaping `OUTPUT` directives (including `..` traversals through symlinks) fail before any writes.
 - **Atomic writes**: Every generated file is written through `os.OpenRoot` to a same-directory temp file, fsynced, and renamed while honoring the process umask.
-- **YAML safety**: YAML aliases, excessive nesting depth, excessive node counts, and multi-document configs are rejected.
+- **YAML safety**: Frontmatter byte size, parse-time nesting depth, YAML aliases, non-scalar or canonicalized duplicate mapping keys, excessive node counts, and multi-document configs are rejected.
 - **Exit contract**: `0` for success, `1` for operational/drift/strict-warning failures, `2` for CLI usage errors, `130` for `SIGINT`, and `143` for `SIGTERM`.

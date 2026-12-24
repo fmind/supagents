@@ -132,9 +132,22 @@ func ReadRegularUTF8InScope(scopeDir, path string, followSymlinks bool) (string,
 	if err != nil {
 		return "", err
 	}
-	rel, ok := relToScope(filepath.Clean(absPath), resolvedScope, filepath.Clean(absScope))
-	if !ok {
-		return "", fmt.Errorf("path resolves outside allowed root: %s", path)
+	cleanAbsPath := filepath.Clean(absPath)
+	var rel string
+	if !followSymlinks {
+		if cleanAbsPath == resolvedScope || cleanAbsPath == filepath.Clean(absScope) {
+			return "", fmt.Errorf("%w: %s", ErrNonRegular, path)
+		}
+		resolvedScope, rel, err = resolveScopedPath(scopeDir, path, false)
+		if err != nil {
+			return "", err
+		}
+	} else {
+		var ok bool
+		rel, ok = relToScope(cleanAbsPath, resolvedScope, filepath.Clean(absScope))
+		if !ok {
+			return "", fmt.Errorf("path resolves outside allowed root: %s", path)
+		}
 	}
 	root, err := os.OpenRoot(resolvedScope)
 	if err != nil {
@@ -176,19 +189,113 @@ func RemoveCheckedRegular(path string, check func(content string) error) error {
 	return root.Remove(base)
 }
 
+// RemoveCheckedRegularInScope verifies path is a regular UTF-8 file passing check
+// and removes it through an os.OpenRoot handle pinned to scopeDir.
+func RemoveCheckedRegularInScope(scopeDir, path string, check func(content string) error) error {
+	if scopeDir == "" {
+		return RemoveCheckedRegular(path, check)
+	}
+	resolvedScope, rel, err := resolveScopedPath(scopeDir, path, false)
+	if err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(resolvedScope)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	content, err := readRegularUTF8Root(root, rel, path, false)
+	if err != nil {
+		return err
+	}
+	if err := check(content); err != nil {
+		return err
+	}
+	return root.Remove(rel)
+}
+
+// ReadDirInScope lists entries in dir through an os.OpenRoot handle pinned to scopeDir.
+func ReadDirInScope(scopeDir, dir string) ([]os.DirEntry, error) {
+	resolvedScope, rel, err := resolveScopedPath(scopeDir, dir, true)
+	if err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(resolvedScope)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	f, err := root.Open(rel)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return f.ReadDir(-1)
+}
+
+func resolveScopedPath(scopeDir, path string, allowRoot bool) (resolvedScope, rel string, err error) {
+	resolvedScope, err = ResolvePath(scopeDir)
+	if err != nil {
+		return "", "", err
+	}
+	absScope, err := filepath.Abs(scopeDir)
+	if err != nil {
+		return "", "", err
+	}
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return "", "", err
+	}
+	cleanAbsPath := filepath.Clean(absPath)
+	if !IsWithin(cleanAbsPath, resolvedScope) && !IsWithin(cleanAbsPath, filepath.Clean(absScope)) {
+		return "", "", fmt.Errorf("path resolves outside allowed root: %s", path)
+	}
+	if allowRoot {
+		resolvedTarget, rerr := ResolvePath(cleanAbsPath)
+		if rerr != nil {
+			return "", "", rerr
+		}
+		rel, err = filepath.Rel(resolvedScope, resolvedTarget)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return "", "", fmt.Errorf("path resolves outside allowed root: %s", path)
+		}
+		return resolvedScope, rel, nil
+	}
+	rel, err = resolveScopedWriteRel(resolvedScope, cleanAbsPath, path)
+	if err != nil {
+		return "", "", err
+	}
+	return resolvedScope, rel, nil
+}
+
 const maxSymlinkHops = 40
 
-// ResolvePath resolves symlinks in path even when the leaf, trailing segments,
-// or symlink targets do not yet exist. Components are walked left-to-right so
-// ".." is evaluated against the physical directory after preceding symlinks.
-func ResolvePath(path string) (string, error) {
+func isReparseOrSymlink(mode os.FileMode) bool {
+	return mode&(os.ModeSymlink|os.ModeIrregular) != 0
+}
+
+func makeRawAbs(path string) (string, error) {
 	abs := filepath.FromSlash(path)
-	if !filepath.IsAbs(abs) {
-		wd, err := os.Getwd()
-		if err != nil {
-			return "", err
-		}
-		abs = wd + string(filepath.Separator) + abs
+	if filepath.IsAbs(abs) {
+		return abs, nil
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	if filepath.Separator == '\\' && strings.HasPrefix(abs, `\`) {
+		return filepath.VolumeName(wd) + abs, nil
+	}
+	return wd + string(filepath.Separator) + abs, nil
+}
+
+// ResolvePath resolves symlinks and reparse points in path even when the leaf,
+// trailing segments, or targets do not yet exist. Components are walked left-to-right
+// so ".." is evaluated against the physical directory after preceding symlinks.
+func ResolvePath(path string) (string, error) {
+	abs, err := makeRawAbs(path)
+	if err != nil {
+		return "", err
 	}
 	cur := rootPrefix(abs)
 	queue := splitAbsParts(abs)
@@ -212,7 +319,7 @@ func ResolvePath(path string) (string, error) {
 			}
 			return "", err
 		}
-		if info.Mode()&os.ModeSymlink == 0 {
+		if !isReparseOrSymlink(info.Mode()) {
 			cur = next
 			continue
 		}
@@ -227,6 +334,8 @@ func ResolvePath(path string) (string, error) {
 		target = filepath.FromSlash(target)
 		if filepath.IsAbs(target) {
 			cur = rootPrefix(target)
+		} else if filepath.Separator == '\\' && strings.HasPrefix(target, `\`) {
+			cur = rootPrefix(cur)
 		}
 		targetParts := splitAbsParts(target)
 		nextQueue := make([]string, 0, len(targetParts)+len(queue))
@@ -278,7 +387,7 @@ func EscapesScope(path, scopeDir string, enforceAlways bool) (bool, error) {
 	return false, nil
 }
 
-// IsSymlink reports whether path itself is a symlink (without following it).
+// IsSymlink reports whether path itself is a symlink or reparse point (without following it).
 func IsSymlink(path string) (bool, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
@@ -287,7 +396,7 @@ func IsSymlink(path string) (bool, error) {
 		}
 		return false, err
 	}
-	return info.Mode()&os.ModeSymlink != 0, nil
+	return isReparseOrSymlink(info.Mode()), nil
 }
 
 // baseAncestorSymlinks collects symlink components that are ancestors of base itself
@@ -318,33 +427,44 @@ func baseAncestorSymlinks(base string) (map[string]bool, error) {
 	return allowed, nil
 }
 
-// FindSymlinkUnder returns the first symlink traversed along path outside base's own ancestors.
+// FindSymlinkUnder returns the first symlink or reparse point traversed along path
+// outside base's own ancestors. Raw ".." segments are evaluated after checking
+// preceding components so symlink/.. traversals cannot hide the symlink.
 func FindSymlinkUnder(path, base string) (string, error) {
 	allowed, err := baseAncestorSymlinks(base)
 	if err != nil {
 		return "", err
 	}
-	absPath, err := filepath.Abs(path)
+	absPath, err := makeRawAbs(path)
 	if err != nil {
 		return "", err
 	}
 	cur := rootPrefix(absPath)
-	for _, part := range splitAbsParts(filepath.Clean(absPath)) {
-		cur = filepath.Join(cur, part)
-		isLink, err := IsSymlink(cur)
+	for _, part := range splitAbsParts(absPath) {
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			cur = filepath.Dir(cur)
+			continue
+		}
+		next := filepath.Join(cur, part)
+		isLink, err := IsSymlink(next)
 		if err != nil {
 			return "", err
 		}
 		if isLink {
-			if !allowed[cur] {
-				return cur, nil
+			if !allowed[next] {
+				return next, nil
 			}
-			resolved, err := ResolvePath(cur)
+			resolved, err := ResolvePath(next)
 			if err != nil {
 				return "", err
 			}
 			cur = resolved
+			continue
 		}
+		cur = next
 	}
 	return "", nil
 }
@@ -373,12 +493,16 @@ func CheckParentDirs(parent string) error {
 }
 
 func checkExistingParent(cur string, info os.FileInfo) error {
-	if info.Mode()&os.ModeSymlink != 0 {
-		if _, statErr := os.Stat(cur); statErr != nil {
+	if isReparseOrSymlink(info.Mode()) {
+		statInfo, statErr := os.Stat(cur)
+		if statErr != nil {
 			if errors.Is(statErr, os.ErrNotExist) {
 				return fmt.Errorf("refusing broken symlink in source path: %s", cur)
 			}
 			return statErr
+		}
+		if !statInfo.IsDir() {
+			return fmt.Errorf("%s exists and is not a directory", cur)
 		}
 		return nil
 	}
@@ -414,50 +538,26 @@ func writeSyncClose(f *os.File, content string) error {
 	return f.Close()
 }
 
-// AtomicWrite writes UTF-8 content to path via same-directory temp file, fsync, and rename.
-// Process umask is applied atomically by the kernel via mode 0o666 on O_CREAT.
+// AtomicWrite writes UTF-8 content to path through os.OpenRoot on its parent directory
+// via a same-directory temp file, fsync, and atomic rename honoring the process umask.
 // When checkExisting is non-nil, it is invoked on the current regular file content before rename.
 func AtomicWrite(path, content string, skipIfUnchanged bool, checkExisting func(content string) error) (bool, error) {
 	if !utf8.ValidString(content) {
 		return false, fmt.Errorf("%w: cannot write invalid UTF-8 to %s", ErrInvalidUTF8, path)
 	}
-	if skipIfUnchanged {
-		if existing, err := ReadRegularUTF8(path, false); err == nil && existing == content {
-			return false, nil
-		}
-	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o777); err != nil { //nolint:gosec // G301: honor process umask cleanly
 		return false, err
 	}
-	tmpPath, f, err := createTempInDir(dir)
+	resolvedDir, err := ResolvePath(dir)
 	if err != nil {
 		return false, err
 	}
-	committed := false
-	defer func() {
-		if !committed {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if err := writeSyncClose(f, content); err != nil {
-		return false, err
-	}
-	if err := checkBeforeRename(checkExisting, func() (string, error) {
-		return ReadRegularUTF8(path, false)
-	}); err != nil {
-		return false, err
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return false, err
-	}
-	committed = true
-	return true, nil
+	return writeInOpenRoot(resolvedDir, filepath.Base(path), path, content, skipIfUnchanged, checkExisting)
 }
 
-// AtomicWriteInScope writes UTF-8 content atomically pinned to scopeDir via os.OpenRoot
-// when scopeDir is non-empty and path is lexically inside scopeDir (failing closed if
-// a parent symlink escapes scopeDir). Explicit out-of-scope targets fall back to AtomicWrite.
+// AtomicWriteInScope writes UTF-8 content atomically pinned to scopeDir via os.OpenRoot.
+// When scopeDir is non-empty, paths resolving outside scopeDir fail closed.
 func AtomicWriteInScope(scopeDir, path, content string, skipIfUnchanged bool, checkExisting func(content string) error) (bool, error) {
 	if !utf8.ValidString(content) {
 		return false, fmt.Errorf("%w: cannot write invalid UTF-8 to %s", ErrInvalidUTF8, path)
@@ -465,23 +565,7 @@ func AtomicWriteInScope(scopeDir, path, content string, skipIfUnchanged bool, ch
 	if scopeDir == "" {
 		return AtomicWrite(path, content, skipIfUnchanged, checkExisting)
 	}
-	resolvedScope, err := ResolvePath(scopeDir)
-	if err != nil {
-		return false, err
-	}
-	absScope, err := filepath.Abs(scopeDir)
-	if err != nil {
-		return false, err
-	}
-	absPath, err := filepath.Abs(path)
-	if err != nil {
-		return false, err
-	}
-	cleanAbsPath := filepath.Clean(absPath)
-	if !IsWithin(cleanAbsPath, resolvedScope) && !IsWithin(cleanAbsPath, filepath.Clean(absScope)) {
-		return AtomicWrite(path, content, skipIfUnchanged, checkExisting)
-	}
-	rel, err := resolveScopedWriteRel(resolvedScope, cleanAbsPath, path)
+	resolvedScope, rel, err := resolveScopedPath(scopeDir, path, false)
 	if err != nil {
 		return false, err
 	}
@@ -557,26 +641,6 @@ func createTempInRoot(root *os.Root, relDir string) (string, *os.File, error) {
 		f, err := root.OpenFile(tmpRel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
 		if err == nil {
 			return tmpRel, f, nil
-		}
-		if !errors.Is(err, os.ErrExist) {
-			return "", nil, err
-		}
-	}
-	return "", nil, errors.New("could not allocate unique temporary file")
-}
-
-func createTempInDir(dir string) (string, *os.File, error) {
-	var buf [8]byte
-	for range 16 {
-		if _, err := rand.Read(buf[:]); err != nil {
-			return "", nil, err
-		}
-		name := ".supagents-" + hex.EncodeToString(buf[:]) + ".tmp"
-		tmpPath := filepath.Join(dir, name)
-		//nolint:gosec // G304,G302: random temp file confined to target directory, mode 0o666 lets the kernel apply process umask atomically
-		f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
-		if err == nil {
-			return tmpPath, f, nil
 		}
 		if !errors.Is(err, os.ErrExist) {
 			return "", nil, err

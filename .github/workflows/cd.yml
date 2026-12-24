@@ -62,30 +62,65 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: gh release edit "$TAG" --draft=false --verify-tag
-      - name: Publish Homebrew cask and Scoop manifest
-        if: ${{ !contains(github.ref_name, '-') }}
+      - name: Check latest release tag
+        id: latest
         env:
-          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          SCOOP_BUCKET_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest="$(
+            gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --jq '.[].ref' \
+              | sed 's|^refs/tags/||' \
+              | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/' \
+              | LC_ALL=C sort -V \
+              | tail -n 1
+          )"
+          echo "tag=$latest" >> "$GITHUB_OUTPUT"
+      - name: Publish Homebrew cask
+        if: ${{ !contains(github.ref_name, '-') && steps.latest.outputs.tag == github.ref_name }}
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           TAG: ${{ github.ref_name }}
+          REPO: fmind/homebrew-tap
+          TARGET: Casks/supagents.rb
+          FILE: dist/homebrew/Casks/supagents.rb
         run: |
           set -euo pipefail
-          publish_manifest() {
-            local repo="$1" path="$2" file="$3" token="$4"
-            local content sha
-            content="$(base64 -w 0 "$file")"
-            local args=(-X PUT -f "message=chore(supagents): update to ${TAG}" -f "content=${content}")
-            if sha="$(GH_TOKEN="$token" gh api "repos/${repo}/contents/${path}" --jq '.sha' 2>/dev/null)"; then
-              if [ "$sha" = "$(git hash-object "$file")" ]; then
-                echo "${repo}:${path} already up to date"
-                return 0
-              fi
-              args+=(-f "sha=${sha}")
-            fi
-            GH_TOKEN="$token" gh api "repos/${repo}/contents/${path}" "${args[@]}" --jq '.commit.sha'
-          }
-          publish_manifest "fmind/homebrew-tap" "Casks/supagents.rb" "dist/homebrew/Casks/supagents.rb" "$HOMEBREW_TAP_TOKEN"
-          publish_manifest "fmind/scoop-bucket" "bucket/supagents.json" "dist/scoop/bucket/supagents.json" "$SCOOP_BUCKET_TOKEN"
+          content="$(base64 -w 0 "$FILE")"
+          local_sha="$(git hash-object "$FILE")"
+          args=(-X PUT -f "message=chore(supagents): update to ${TAG}" -f "content=${content}")
+          err_file="$(mktemp)"
+          trap 'rm -f "$err_file"' EXIT
+          if sha="$(gh api "repos/${REPO}/contents/${TARGET}" --jq '.sha' 2>"$err_file")"; then
+            if [ "$sha" = "$local_sha" ]; then exit 0; fi
+            args+=(-f "sha=${sha}")
+          elif ! grep -q "HTTP 404" "$err_file"; then
+            cat "$err_file" >&2
+            exit 1
+          fi
+          gh api "repos/${REPO}/contents/${TARGET}" "${args[@]}" --jq '.commit.sha'
+      - name: Publish Scoop manifest
+        if: ${{ !contains(github.ref_name, '-') && steps.latest.outputs.tag == github.ref_name }}
+        env:
+          GH_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          REPO: fmind/scoop-bucket
+          TARGET: bucket/supagents.json
+          FILE: dist/scoop/bucket/supagents.json
+        run: |
+          set -euo pipefail
+          content="$(base64 -w 0 "$FILE")"
+          local_sha="$(git hash-object "$FILE")"
+          args=(-X PUT -f "message=chore(supagents): update to ${TAG}" -f "content=${content}")
+          err_file="$(mktemp)"
+          trap 'rm -f "$err_file"' EXIT
+          if sha="$(gh api "repos/${REPO}/contents/${TARGET}" --jq '.sha' 2>"$err_file")"; then
+            if [ "$sha" = "$local_sha" ]; then exit 0; fi
+            args+=(-f "sha=${sha}")
+          elif ! grep -q "HTTP 404" "$err_file"; then
+            cat "$err_file" >&2
+            exit 1
+          fi
+          gh api "repos/${REPO}/contents/${TARGET}" "${args[@]}" --jq '.commit.sha'
       - name: Warm Go module proxy
         env:
           GOPROXY: https://proxy.golang.org

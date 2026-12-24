@@ -2,18 +2,29 @@ package render
 
 import (
 	"errors"
+	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
-	"github.com/fmind/supagents/v3/internal/fsutil"
+	"github.com/fmind/supagents/v4/internal/fsutil"
 )
 
-const diffContextLines = 3
+const (
+	diffContextLines = 3
+	maxMyersD        = 1024
+)
 
 // OutputDiff previews an addition, modification, or removal for path without modifying disk.
 func OutputDiff(path, content string) (string, error) {
-	previous, err := fsutil.ReadRegularUTF8(path, false)
+	return OutputDiffInScope("", path, content, nil)
+}
+
+// OutputDiffInScope previews an addition, modification, or removal for path confined to
+// scopeDir via os.OpenRoot, verifying checkOwned on existing files before diffing.
+func OutputDiffInScope(scopeDir, path, content string, checkOwned func(existing string) error) (string, error) {
+	previous, err := fsutil.ReadRegularUTF8InScope(scopeDir, path, false)
 	exists := true
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
@@ -21,6 +32,10 @@ func OutputDiff(path, content string) (string, error) {
 		}
 		previous = ""
 		exists = false
+	} else if checkOwned != nil {
+		if err := checkOwned(previous); err != nil {
+			return "", err
+		}
 	}
 	fromName := "/dev/null"
 	if exists {
@@ -33,150 +48,49 @@ func OutputDiff(path, content string) (string, error) {
 	return UnifiedDiff(fromName, toName, previous, content), nil
 }
 
-type diffLine struct {
-	text  string
-	hasNL bool
-}
-
 type diffOp struct {
 	kind byte // ' ', '-', '+'
-	line diffLine
+	line string
+	oldI int // 0-based index in oldLines (for ' ' and '-')
+	newI int // 0-based index in newLines (for ' ' and '+')
 }
 
-func splitDiffLines(s string) []diffLine {
-	if s == "" {
-		return nil
-	}
-	parts := strings.Split(s, "\n")
-	if strings.HasSuffix(s, "\n") {
-		parts = parts[:len(parts)-1]
-	}
-	out := make([]diffLine, len(parts))
-	for i, p := range parts {
-		hasNL := i < len(parts)-1 || strings.HasSuffix(s, "\n")
-		out[i] = diffLine{text: p, hasNL: hasNL}
-	}
-	return out
-}
-
-// UnifiedDiff formats a standard unified diff with 3 lines of context and
-// "\ No newline at end of file" markers when applicable.
+// UnifiedDiff produces a bounded in-memory unified diff between fromText and toText
+// with 3 lines of context and "\ No newline at end of file" markers when applicable.
 func UnifiedDiff(fromName, toName, fromText, toText string) string {
 	if fromText == toText {
 		return ""
 	}
-	a := splitDiffLines(fromText)
-	b := splitDiffLines(toText)
-	ops := computeEditScript(a, b)
-	if len(ops) == 0 {
-		return ""
-	}
-	hunks := buildHunks(ops, diffContextLines)
-	if len(hunks) == 0 {
-		return ""
-	}
+	oldLines := splitLinesKeepNewline(fromText)
+	newLines := splitLinesKeepNewline(toText)
+	ops := computeEditOps(oldLines, newLines)
+
 	var out strings.Builder
-	out.WriteString("--- " + fromName + "\n")
-	out.WriteString("+++ " + toName + "\n")
-	for _, h := range hunks {
-		out.WriteString("@@ -" + formatRange(h.aStart, h.aCount) + " +" + formatRange(h.bStart, h.bCount) + " @@\n")
-		for _, op := range h.ops {
-			out.WriteByte(op.kind)
-			out.WriteString(op.line.text)
-			out.WriteByte('\n')
-			if !op.line.hasNL {
-				out.WriteString(`\ No newline at end of file` + "\n")
-			}
-		}
+	out.WriteString("--- ")
+	out.WriteString(fromName)
+	out.WriteByte('\n')
+	out.WriteString("+++ ")
+	out.WriteString(toName)
+	out.WriteByte('\n')
+
+	for _, h := range groupHunks(ops, diffContextLines) {
+		writeHunk(&out, ops[h.start:h.end], len(oldLines), len(newLines))
 	}
 	return out.String()
 }
 
-type diffHunk struct {
-	aStart int
-	aCount int
-	bStart int
-	bCount int
-	ops    []diffOp
+func splitLinesKeepNewline(s string) []string {
+	if s == "" {
+		return nil
+	}
+	lines := strings.SplitAfter(s, "\n")
+	if len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	return lines
 }
 
-func formatRange(start, count int) string {
-	if count == 1 {
-		return strconv.Itoa(start)
-	}
-	if count == 0 {
-		return strconv.Itoa(start) + ",0"
-	}
-	return strconv.Itoa(start) + "," + strconv.Itoa(count)
-}
-
-func buildHunks(ops []diffOp, context int) []diffHunk {
-	var hunks []diffHunk
-	i := 0
-	for i < len(ops) {
-		if ops[i].kind == ' ' {
-			i++
-			continue
-		}
-		start := max(0, i-context)
-		end := hunkEnd(ops, i, context)
-		aStart, bStart := countLinesBefore(ops[:start])
-		aCount, bCount := countLinesBefore(ops[start:end])
-		if aCount > 0 {
-			aStart++
-		}
-		if bCount > 0 {
-			bStart++
-		}
-		hunks = append(hunks, diffHunk{
-			aStart: aStart,
-			aCount: aCount,
-			bStart: bStart,
-			bCount: bCount,
-			ops:    ops[start:end],
-		})
-		i = end
-	}
-	return hunks
-}
-
-func hunkEnd(ops []diffOp, start, context int) int {
-	end := start
-	for end < len(ops) {
-		if ops[end].kind != ' ' {
-			end++
-			continue
-		}
-		// Extend through gaps small enough to merge adjacent hunks.
-		next := end
-		for next < len(ops) && ops[next].kind == ' ' {
-			next++
-		}
-		if next < len(ops) && next-end <= context*2 {
-			end = next
-			continue
-		}
-		return min(len(ops), end+context)
-	}
-	return end
-}
-
-func countLinesBefore(ops []diffOp) (aLines, bLines int) {
-	var a, b int
-	for _, op := range ops {
-		if op.kind == ' ' || op.kind == '-' {
-			a++
-		}
-		if op.kind == ' ' || op.kind == '+' {
-			b++
-		}
-	}
-	return a, b
-}
-
-// computeEditScript trims common prefix/suffix lines and uses LCS DP on the differing core,
-// falling back to a single replace hunk on very large diffs to stay bounded.
-func computeEditScript(a, b []diffLine) []diffOp {
+func computeEditOps(a, b []string) []diffOp {
 	prefix := 0
 	for prefix < len(a) && prefix < len(b) && a[prefix] == b[prefix] {
 		prefix++
@@ -185,70 +99,199 @@ func computeEditScript(a, b []diffLine) []diffOp {
 	for suffix < len(a)-prefix && suffix < len(b)-prefix && a[len(a)-1-suffix] == b[len(b)-1-suffix] {
 		suffix++
 	}
-	if prefix+suffix == len(a) && prefix+suffix == len(b) {
-		return nil
-	}
-	aMid := a[prefix : len(a)-suffix]
-	bMid := b[prefix : len(b)-suffix]
 
-	ops := make([]diffOp, 0, len(a)+len(b))
-	for _, l := range a[:prefix] {
-		ops = append(ops, diffOp{kind: ' ', line: l})
+	midOps := myersDiff(a[prefix:len(a)-suffix], b[prefix:len(b)-suffix], prefix, prefix)
+	ops := make([]diffOp, 0, prefix+len(midOps)+suffix)
+	for i := range prefix {
+		ops = append(ops, diffOp{kind: ' ', line: a[i], oldI: i, newI: i})
 	}
-	if len(aMid)*len(bMid) > 250_000 {
-		for _, l := range aMid {
-			ops = append(ops, diffOp{kind: '-', line: l})
-		}
-		for _, l := range bMid {
-			ops = append(ops, diffOp{kind: '+', line: l})
-		}
-	} else {
-		ops = append(ops, lcsOps(aMid, bMid)...)
-	}
-	for _, l := range a[len(a)-suffix:] {
-		ops = append(ops, diffOp{kind: ' ', line: l})
+	ops = append(ops, midOps...)
+	oldTail := len(a) - suffix
+	newTail := len(b) - suffix
+	for i := range suffix {
+		ops = append(ops, diffOp{kind: ' ', line: a[oldTail+i], oldI: oldTail + i, newI: newTail + i})
 	}
 	return ops
 }
 
-func lcsOps(a, b []diffLine) []diffOp {
+func myersStepChoice(prev []int, d, k, n, m int) (prevK, x int) {
+	prevOff := d - 1
+	downX := -1
+	if k != d {
+		if px := prev[prevOff+k+1]; px >= 0 && px-k <= m {
+			downX = px
+		}
+	}
+	rightX := -1
+	if k != -d {
+		if px := prev[prevOff+k-1]; px >= 0 && px+1 <= n {
+			rightX = px + 1
+		}
+	}
+	if downX >= rightX {
+		return k + 1, downX
+	}
+	return k - 1, rightX
+}
+
+func myersStep(a, b []string, prev []int, d int) (cur []int, found bool) {
 	n, m := len(a), len(b)
-	dp := make([][]int, n+1)
-	for i := range dp {
-		dp[i] = make([]int, m+1)
+	cur = make([]int, 2*d+1)
+	for i := range cur {
+		cur[i] = -1
 	}
-	for i := n - 1; i >= 0; i-- {
-		for j := m - 1; j >= 0; j-- {
-			if a[i] == b[j] {
-				dp[i][j] = dp[i+1][j+1] + 1
-			} else if dp[i+1][j] >= dp[i][j+1] {
-				dp[i][j] = dp[i+1][j]
-			} else {
-				dp[i][j] = dp[i][j+1]
-			}
+	for k := -d; k <= d; k += 2 {
+		_, x := myersStepChoice(prev, d, k, n, m)
+		if x < 0 {
+			continue
+		}
+		y := x - k
+		for x < n && y < m && a[x] == b[y] {
+			x++
+			y++
+		}
+		cur[d+k] = x
+		if x == n && y == m {
+			return cur, true
 		}
 	}
-	ops := make([]diffOp, 0, n+m)
-	i, j := 0, 0
-	for i < n && j < m {
-		switch {
-		case a[i] == b[j]:
-			ops = append(ops, diffOp{kind: ' ', line: a[i]})
-			i++
-			j++
-		case dp[i+1][j] >= dp[i][j+1]:
-			ops = append(ops, diffOp{kind: '-', line: a[i]})
-			i++
-		default:
-			ops = append(ops, diffOp{kind: '+', line: b[j]})
-			j++
-		}
+	return cur, false
+}
+
+func coarseDiff(a, b []string, oldBase, newBase int) []diffOp {
+	ops := make([]diffOp, 0, len(a)+len(b))
+	for i, line := range a {
+		ops = append(ops, diffOp{kind: '-', line: line, oldI: oldBase + i, newI: newBase})
 	}
-	for ; i < n; i++ {
-		ops = append(ops, diffOp{kind: '-', line: a[i]})
-	}
-	for ; j < m; j++ {
-		ops = append(ops, diffOp{kind: '+', line: b[j]})
+	for j, line := range b {
+		ops = append(ops, diffOp{kind: '+', line: line, oldI: oldBase + len(a), newI: newBase + j})
 	}
 	return ops
+}
+
+func myersDiff(a, b []string, oldBase, newBase int) []diffOp {
+	n, m := len(a), len(b)
+	if n == 0 || m == 0 {
+		return coarseDiff(a, b, oldBase, newBase)
+	}
+
+	maxD := n + m
+	limit := min(maxD, maxMyersD)
+	trace := make([][]int, 0, min(limit+1, 64))
+	x0, y0 := 0, 0
+	for x0 < n && y0 < m && a[x0] == b[y0] {
+		x0++
+		y0++
+	}
+	trace = append(trace, []int{x0})
+	if x0 == n && y0 == m {
+		return backtrackMyers(a, b, trace, oldBase, newBase)
+	}
+
+	found := false
+	for d := 1; d <= limit; d++ {
+		var cur []int
+		cur, found = myersStep(a, b, trace[d-1], d)
+		trace = append(trace, cur)
+		if found {
+			break
+		}
+	}
+	if !found {
+		return coarseDiff(a, b, oldBase, newBase)
+	}
+	return backtrackMyers(a, b, trace, oldBase, newBase)
+}
+
+func backtrackMyers(a, b []string, trace [][]int, oldBase, newBase int) []diffOp {
+	x, y := len(a), len(b)
+	var rev []diffOp
+	for d := len(trace) - 1; d > 0; d-- {
+		k := x - y
+		prev := trace[d-1]
+		prevK, _ := myersStepChoice(prev, d, k, len(a), len(b))
+		prevX := prev[d-1+prevK]
+		prevY := prevX - prevK
+		for x > prevX && y > prevY {
+			x--
+			y--
+			rev = append(rev, diffOp{kind: ' ', line: a[x], oldI: oldBase + x, newI: newBase + y})
+		}
+		if x == prevX {
+			y--
+			rev = append(rev, diffOp{kind: '+', line: b[y], oldI: oldBase + x, newI: newBase + y})
+		} else {
+			x--
+			rev = append(rev, diffOp{kind: '-', line: a[x], oldI: oldBase + x, newI: newBase + y})
+		}
+	}
+	for x > 0 && y > 0 {
+		x--
+		y--
+		rev = append(rev, diffOp{kind: ' ', line: a[x], oldI: oldBase + x, newI: newBase + y})
+	}
+	slices.Reverse(rev)
+	return rev
+}
+
+type hunkSpan struct {
+	start int
+	end   int
+}
+
+func groupHunks(ops []diffOp, context int) []hunkSpan {
+	var hunks []hunkSpan
+	for i, op := range ops {
+		if op.kind == ' ' {
+			continue
+		}
+		start := max(0, i-context)
+		end := min(len(ops), i+context+1)
+		if len(hunks) > 0 && start <= hunks[len(hunks)-1].end {
+			hunks[len(hunks)-1].end = max(hunks[len(hunks)-1].end, end)
+		} else {
+			hunks = append(hunks, hunkSpan{start: start, end: end})
+		}
+	}
+	return hunks
+}
+
+func formatHunkRange(start, count int) string {
+	if count == 1 {
+		return strconv.Itoa(start)
+	}
+	return fmt.Sprintf("%d,%d", start, count)
+}
+
+func writeHunk(out *strings.Builder, ops []diffOp, oldTotal, newTotal int) {
+	oldStart, newStart := 0, 0
+	oldCount, newCount := 0, 0
+	for _, op := range ops {
+		if op.kind == ' ' || op.kind == '-' {
+			if oldCount == 0 {
+				oldStart = op.oldI + 1
+			}
+			oldCount++
+		}
+		if op.kind == ' ' || op.kind == '+' {
+			if newCount == 0 {
+				newStart = op.newI + 1
+			}
+			newCount++
+		}
+	}
+	if oldCount == 0 && oldTotal > 0 {
+		oldStart = ops[0].oldI
+	}
+	if newCount == 0 && newTotal > 0 {
+		newStart = ops[0].newI
+	}
+	fmt.Fprintf(out, "@@ -%s +%s @@\n", formatHunkRange(oldStart, oldCount), formatHunkRange(newStart, newCount))
+	for _, op := range ops {
+		out.WriteByte(op.kind)
+		out.WriteString(op.line)
+		if !strings.HasSuffix(op.line, "\n") {
+			out.WriteString("\n\\ No newline at end of file\n")
+		}
+	}
 }

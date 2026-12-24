@@ -10,8 +10,8 @@ import (
 
 	"go.yaml.in/yaml/v4"
 
-	"github.com/fmind/supagents/v3/internal/frontmatter"
-	"github.com/fmind/supagents/v3/internal/fsutil"
+	"github.com/fmind/supagents/v4/internal/frontmatter"
+	"github.com/fmind/supagents/v4/internal/fsutil"
 )
 
 const (

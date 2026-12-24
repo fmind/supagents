@@ -9,8 +9,8 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 
-	supagents "github.com/fmind/supagents/v3"
-	"github.com/fmind/supagents/v3/internal/render"
+	supagents "github.com/fmind/supagents/v4"
+	"github.com/fmind/supagents/v4/internal/render"
 )
 
 func writeSrc(t *testing.T, dir, name, content string) string {
@@ -67,9 +67,12 @@ func TestBuildCheckCleanLifecycle(t *testing.T) {
 		t.Fatalf("unexpected clean plan: %+v", clean)
 	}
 	for _, orphan := range clean.Orphans {
-		if err := supagents.UnlinkOrphan(orphan); err != nil {
-			t.Fatalf("UnlinkOrphan(%s): %v", orphan, err)
+		if err := clean.Unlink(orphan); err != nil {
+			t.Fatalf("clean.Unlink(%s): %v", orphan, err)
 		}
+	}
+	if err := (supagents.CleanPlan{}).Unlink(filepath.Join(cwd, "unrecorded.md")); err == nil || !strings.Contains(err.Error(), "no confinement root recorded") {
+		t.Fatalf("zero CleanPlan.Unlink must fail closed, got %v", err)
 	}
 }
 
@@ -320,5 +323,197 @@ func TestPublicAPITargetMaps(t *testing.T) {
 	})
 	if len(built.FatalErrors) > 0 || built.ErrorCount() > 0 || len(built.Written) != 1 {
 		t.Fatalf("expected 1 write for lowercase target filter, got %+v", built)
+	}
+}
+
+func TestOutputDotDotSymlinkBypassAndTrailingSlashRejected(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX symlinks")
+	}
+	cases := []struct {
+		name  string
+		allow bool
+		setup func(repo, outside string) (output, forbidden string)
+	}{
+		{
+			name: "outside_link_dotdot", allow: false,
+			setup: func(repo, outside string) (string, string) {
+				sub := filepath.Join(repo, ".claude", "agents", "sub")
+				_ = os.MkdirAll(sub, 0o700)
+				link := filepath.Join(outside, "link")
+				_ = os.Symlink(sub, link)
+				return link + "/../agent.md", filepath.Join(outside, "agent.md")
+			},
+		},
+		{
+			name: "outside_link_dotdot_allowed", allow: true,
+			setup: func(repo, outside string) (string, string) {
+				sub := filepath.Join(repo, ".claude", "agents", "sub")
+				_ = os.MkdirAll(sub, 0o700)
+				link := filepath.Join(outside, "link")
+				_ = os.Symlink(sub, link)
+				return link + "/../agent.md", filepath.Join(outside, "agent.md")
+			},
+		},
+		{
+			name: "git_link_dotdot", allow: false,
+			setup: func(repo, _ string) (string, string) {
+				sub := filepath.Join(repo, ".claude", "agents", "sub")
+				_ = os.MkdirAll(sub, 0o700)
+				_ = os.MkdirAll(filepath.Join(repo, ".git"), 0o700)
+				link := filepath.Join(repo, ".git", "link")
+				_ = os.Symlink(sub, link)
+				return link + "/../agent.md", filepath.Join(repo, ".git", "agent.md")
+			},
+		},
+		{
+			name: "git_link_dotdot_allowed", allow: true,
+			setup: func(repo, _ string) (string, string) {
+				sub := filepath.Join(repo, ".claude", "agents", "sub")
+				_ = os.MkdirAll(sub, 0o700)
+				_ = os.MkdirAll(filepath.Join(repo, ".git"), 0o700)
+				link := filepath.Join(repo, ".git", "link")
+				_ = os.Symlink(sub, link)
+				return link + "/../agent.md", filepath.Join(repo, ".git", "agent.md")
+			},
+		},
+		{
+			name: "trailing_slash", allow: false,
+			setup: func(repo, _ string) (string, string) {
+				p := filepath.Join(repo, ".claude", "agents", "a.md")
+				return p + "/", p
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			base := t.TempDir()
+			repo := filepath.Join(base, "repo")
+			outside := filepath.Join(base, "outside")
+			if err := os.MkdirAll(outside, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			output, forbidden := tc.setup(repo, outside)
+			writeSrc(t, filepath.Join(repo, ".agents", "supagents"), "agent.md", "---\nCLAUDE:\n  OUTPUT: "+output+"\n---\nBody.\n")
+			res := supagents.Build(supagents.Options{Scope: supagents.ScopeProject, CWD: repo, AllowCustomOutput: tc.allow})
+			if res.ErrorCount() == 0 || len(res.Written) != 0 {
+				t.Fatalf("%s must fail with 0 writes, got %+v", tc.name, res)
+			}
+			if _, err := os.Stat(forbidden); !os.IsNotExist(err) {
+				t.Fatalf("%s wrote forbidden path %s", tc.name, forbidden)
+			}
+		})
+	}
+}
+
+func TestInvalidScopeAndStrictWarningsBlockOperations(t *testing.T) {
+	t.Parallel()
+	cwd := t.TempDir()
+	badScope := supagents.Scope("PROJECT")
+	if res := supagents.Build(supagents.Options{Scope: badScope, CWD: cwd}); len(res.FatalErrors) == 0 {
+		t.Fatal("Build must fail on invalid Scope")
+	}
+	if res := supagents.Check(supagents.Options{Scope: badScope, CWD: cwd}); len(res.FatalErrors) == 0 {
+		t.Fatal("Check must fail on invalid Scope")
+	}
+	if res := supagents.List(supagents.Options{Scope: badScope, CWD: cwd}); len(res.FatalErrors) == 0 {
+		t.Fatal("List must fail on invalid Scope")
+	}
+	if res := supagents.PlanClean(supagents.Options{Scope: badScope, CWD: cwd}); !res.HasBlockers() {
+		t.Fatal("PlanClean must fail on invalid Scope")
+	}
+	if res := supagents.InitSource(supagents.InitOptions{Stem: "x", Scope: badScope, CWD: cwd}); res.Err == nil {
+		t.Fatal("InitSource must fail on invalid Scope")
+	}
+
+	warnDir := t.TempDir()
+	writeSrc(t, filepath.Join(warnDir, ".agents", "supagents"), "agent.md", "---\nname: agent\nCLAUDE: {}\nCLAUD: {}\n---\nBody.\n")
+	built := supagents.Build(supagents.Options{Scope: supagents.ScopeProject, CWD: warnDir, Strict: true})
+	if built.WarningCount() == 0 || len(built.Written) != 0 {
+		t.Fatalf("strict Build with warnings must write nothing, got %+v", built)
+	}
+	checked := supagents.Check(supagents.Options{Scope: supagents.ScopeProject, CWD: warnDir})
+	if checked.WarningCount() == 0 || !checked.OrphanScanSkipped {
+		t.Fatalf("Check with warnings must skip orphan scan, got %+v", checked)
+	}
+	clean := supagents.PlanClean(supagents.Options{Scope: supagents.ScopeProject, CWD: warnDir})
+	if !clean.HasBlockers() {
+		t.Fatalf("PlanClean with warnings must report blockers, got %+v", clean)
+	}
+
+	initDir := t.TempDir()
+	first := supagents.InitSource(supagents.InitOptions{Stem: "agent", Scope: supagents.ScopeProject, CWD: initDir, Targets: map[string]bool{"CLAUDE": true}})
+	if first.Err != nil {
+		t.Fatalf("first InitSource failed: %v", first.Err)
+	}
+	second := supagents.InitSource(supagents.InitOptions{Stem: "agent", Scope: supagents.ScopeProject, CWD: initDir, Targets: map[string]bool{"CLAUDE": true}})
+	if second.Err == nil || !strings.Contains(second.Err.Error(), "already exists") {
+		t.Fatalf("second InitSource without Force must fail, got %v", second.Err)
+	}
+	if err := os.WriteFile(first.Path, []byte("modified\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	forced := supagents.InitSource(supagents.InitOptions{Stem: "agent", Scope: supagents.ScopeProject, CWD: initDir, Targets: map[string]bool{"CLAUDE": true}, Force: true})
+	if forced.Err != nil {
+		t.Fatalf("InitSource with Force failed: %v", forced.Err)
+	}
+	data, err := os.ReadFile(first.Path)
+	if err != nil || !strings.Contains(string(data), "name: agent") {
+		t.Fatalf("Force overwrite failed: (%q, %v)", data, err)
+	}
+	forcedAgain := supagents.InitSource(supagents.InitOptions{Stem: "agent", Scope: supagents.ScopeProject, CWD: initDir, Targets: map[string]bool{"CLAUDE": true}, Force: true})
+	if forcedAgain.Err != nil {
+		t.Fatalf("InitSource with Force (unchanged) failed: %v", forcedAgain.Err)
+	}
+}
+
+func TestExternalSymlinkedTargetDirLifecycle(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX symlinks")
+	}
+	base := t.TempDir()
+	repo := filepath.Join(base, "repo")
+	realExt := filepath.Join(base, "real-ext")
+	if err := os.MkdirAll(realExt, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linkExt := filepath.Join(base, "link-ext")
+	if err := os.Symlink(realExt, linkExt); err != nil {
+		t.Fatal(err)
+	}
+	extOut := filepath.Join(linkExt, "agents")
+	cfg, err := supagents.NewConfig(map[string]supagents.TargetConfig{
+		"CLAUDE": {GlobalPath: "~/.claude/agents", ProjectPath: extOut, FilenameSuffix: ".md", Format: supagents.FormatMarkdown, BodyKey: "developer_instructions"},
+	}, map[string]bool{"CLAUDE": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srcDir := filepath.Join(repo, ".agents", "supagents")
+	srcPath := writeSrc(t, srcDir, "agent.md", "---\nname: agent\nCLAUDE: {}\n---\nFirst.\n")
+
+	built := supagents.Build(supagents.Options{Scope: supagents.ScopeProject, Config: cfg, CWD: repo, Strict: true})
+	if len(built.FatalErrors) > 0 || built.ErrorCount() > 0 || len(built.Written) != 1 {
+		t.Fatalf("Build via symlinked external target dir failed: %+v", built)
+	}
+	checked := supagents.Check(supagents.Options{Scope: supagents.ScopeProject, Config: cfg, CWD: repo})
+	if len(checked.FatalErrors) > 0 || len(checked.SkippedUnchanged) != 1 {
+		t.Fatalf("Check via symlinked external target dir failed: %+v", checked)
+	}
+	diff, err := built.DiffOutput(built.Plans[0].OutputPath, built.Plans[0].Rendered+"Extra.\n")
+	if err != nil || !strings.Contains(diff, "+Extra.") {
+		t.Fatalf("DiffOutput via symlinked external target dir failed: (%q, %v)", diff, err)
+	}
+	if err := os.Remove(srcPath); err != nil {
+		t.Fatal(err)
+	}
+	clean := supagents.PlanClean(supagents.Options{Scope: supagents.ScopeProject, Config: cfg, CWD: repo})
+	if clean.HasBlockers() || len(clean.Orphans) != 1 {
+		t.Fatalf("PlanClean via symlinked external target dir failed: %+v", clean)
+	}
+	if err := clean.Unlink(clean.Orphans[0]); err != nil {
+		t.Fatalf("CleanPlan.Unlink via symlinked external target dir failed: %v", err)
 	}
 }

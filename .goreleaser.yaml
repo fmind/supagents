@@ -2,6 +2,9 @@
 # Docs: https://goreleaser.com/customization/
 version: 2
 project_name: supagents
+before:
+  hooks:
+    - sh -c 'set -e; rm -rf tmp/completions; mkdir -p tmp/completions; for sh in bash zsh fish; do go run ./cmd/supagents completion "$sh" > "tmp/completions/supagents.$sh"; done'
 builds:
   - main: ./cmd/supagents
     binary: supagents
@@ -47,6 +50,54 @@ archives:
           mtime: "{{ .CommitDate }}"
 checksum:
   name_template: checksums.txt
+nfpms:
+  - package_name: supagents
+    file_name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats:
+      - apk
+      - archlinux
+      - deb
+      - rpm
+    maintainer: "Médéric Hurier (Fmind) <github@fmind.dev>"
+    homepage: "https://github.com/fmind/supagents"
+    description: "Compile shared Markdown subagent roles across AI coding tools"
+    license: MIT
+    mtime: "{{ .CommitDate }}"
+    contents:
+      - src: tmp/completions/supagents.bash
+        dst: /usr/share/bash-completion/completions/supagents
+        file_info:
+          mode: 0o644
+          mtime: "{{ .CommitDate }}"
+      - src: tmp/completions/supagents.zsh
+        dst: /usr/share/zsh/vendor-completions/_supagents
+        packager: deb
+        file_info:
+          mode: 0o644
+          mtime: "{{ .CommitDate }}"
+      - src: tmp/completions/supagents.zsh
+        dst: /usr/share/zsh/site-functions/_supagents
+        packager: rpm
+        file_info:
+          mode: 0o644
+          mtime: "{{ .CommitDate }}"
+      - src: tmp/completions/supagents.zsh
+        dst: /usr/share/zsh/site-functions/_supagents
+        packager: apk
+        file_info:
+          mode: 0o644
+          mtime: "{{ .CommitDate }}"
+      - src: tmp/completions/supagents.zsh
+        dst: /usr/share/zsh/site-functions/_supagents
+        packager: archlinux
+        file_info:
+          mode: 0o644
+          mtime: "{{ .CommitDate }}"
+      - src: tmp/completions/supagents.fish
+        dst: /usr/share/fish/vendor_completions.d/supagents.fish
+        file_info:
+          mode: 0o644
+          mtime: "{{ .CommitDate }}"
 changelog:
   sort: asc
   filters:

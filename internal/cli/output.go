@@ -11,9 +11,26 @@ import (
 	"syscall"
 	"unicode/utf8"
 
-	supagents "github.com/fmind/supagents/v3"
-	"github.com/fmind/supagents/v3/internal/fsutil"
+	"golang.org/x/term"
+
+	supagents "github.com/fmind/supagents/v4"
+	"github.com/fmind/supagents/v4/internal/fsutil"
 )
+
+type colorConfig struct {
+	mode    string
+	noColor bool
+}
+
+type ttyChecker interface {
+	IsTTY() bool
+}
+
+type errorEnvelope struct {
+	ErrorCode string `json:"error_code"`
+	Message   string `json:"message"`
+	Hint      string `json:"hint,omitempty"`
+}
 
 var ansiCodes = map[string]string{
 	"bold":   "1",
@@ -26,19 +43,24 @@ var ansiCodes = map[string]string{
 }
 
 func isFileTTY(v any) bool {
+	if tc, ok := v.(ttyChecker); ok {
+		return tc.IsTTY()
+	}
 	f, ok := v.(*os.File)
 	if !ok {
 		return false
 	}
-	info, err := f.Stat()
-	if err != nil {
-		return false
-	}
-	return info.Mode()&os.ModeCharDevice != 0
+	return term.IsTerminal(int(f.Fd()))
 }
 
-func useColor(w io.Writer, noColor bool) bool {
-	if noColor || os.Getenv("NO_COLOR") != "" {
+func useColor(w io.Writer, cc colorConfig) bool {
+	if cc.noColor || cc.mode == "never" {
+		return false
+	}
+	if cc.mode == "always" {
+		return true
+	}
+	if os.Getenv("NO_COLOR") != "" {
 		return false
 	}
 	if fc := os.Getenv("FORCE_COLOR"); fc != "" && fc != "0" {
@@ -47,21 +69,21 @@ func useColor(w io.Writer, noColor bool) bool {
 	if cf := os.Getenv("CLICOLOR_FORCE"); cf != "" && cf != "0" {
 		return true
 	}
-	if os.Getenv("TERM") == "dumb" {
+	if os.Getenv("CLICOLOR") == "0" || os.Getenv("TERM") == "dumb" {
 		return false
 	}
 	return isFileTTY(w)
 }
 
-func style(text, tone string, w io.Writer, noColor bool) string {
-	if tone == "" || text == "" || !useColor(w, noColor) {
+func style(text, tone string, w io.Writer, cc colorConfig) string {
+	if tone == "" || text == "" || !useColor(w, cc) {
 		return text
 	}
 	code, ok := ansiCodes[tone]
 	if !ok {
 		return text
 	}
-	return "\033[" + code + "m" + text + "\033[0m"
+	return "\x1b[" + code + "m" + text + "\x1b[0m"
 }
 
 func writeErr(w io.Writer, line string) {
@@ -97,10 +119,10 @@ func emitJSON(w io.Writer, payload any) error {
 		raw []byte
 		err error
 	)
-	if isFileTTY(w) {
-		raw, err = json.Marshal(payload, jsontext.WithIndent("  "))
+	if isFileTTY(w) && os.Getenv("TERM") != "dumb" {
+		raw, err = json.Marshal(payload, jsontext.WithIndent("  "), jsontext.EscapeForHTML(false))
 	} else {
-		raw, err = json.Marshal(payload)
+		raw, err = json.Marshal(payload, jsontext.EscapeForHTML(false))
 	}
 	if err != nil {
 		return err
@@ -114,22 +136,30 @@ func emitJSON(w io.Writer, payload any) error {
 	return writeOut(w, "\n")
 }
 
-func writeTable(w io.Writer, headers []string, rows [][]string, toneFn func(row, col int, cell string) string, noColor bool) error {
+func writeJSONError(w io.Writer, code, message, hint string) error {
+	return emitJSON(w, errorEnvelope{
+		ErrorCode: code,
+		Message:   message,
+		Hint:      hint,
+	})
+}
+
+func writeTable(w io.Writer, headers []string, rows [][]string, toneFn func(row, col int, cell string) string, cc colorConfig) error {
 	widths := make([]int, len(headers))
 	for i, h := range headers {
-		widths[i] = utf8.RuneCountInString(ttyText(w, h))
+		widths[i] = utf8.RuneCountInString(ttyText(w, h, cc))
 	}
 	for _, row := range rows {
 		for i, cell := range row {
-			if n := utf8.RuneCountInString(ttyText(w, cell)); n > widths[i] {
+			if n := utf8.RuneCountInString(ttyText(w, cell, cc)); n > widths[i] {
 				widths[i] = n
 			}
 		}
 	}
 	last := len(headers) - 1
 	fmtCell := func(cell string, col int, tone string) string {
-		safe := ttyText(w, cell)
-		styled := style(safe, tone, w, noColor)
+		safe := ttyText(w, cell, cc)
+		styled := style(safe, tone, w, cc)
 		if col == last {
 			return styled
 		}
@@ -160,13 +190,13 @@ func writeTable(w io.Writer, headers []string, rows [][]string, toneFn func(row,
 	return writeOut(w, b.String())
 }
 
-func printSourceIssues(stderr io.Writer, sources []*supagents.Source, noColor bool) {
+func printSourceIssues(stderr io.Writer, sources []*supagents.Source, cc colorConfig) {
 	for _, src := range sources {
 		for _, msg := range src.Warnings {
-			writeErr(stderr, fmt.Sprintf("%s %s: %s", style("WARN", "yellow", stderr, noColor), ttyText(stderr, src.Path), ttyText(stderr, msg)))
+			writeErr(stderr, fmt.Sprintf("%s %s: %s", style("WARN", "yellow", stderr, cc), ttyText(stderr, src.Path, cc), ttyText(stderr, msg, cc)))
 		}
 		for _, msg := range src.Errors {
-			writeErr(stderr, fmt.Sprintf("%s %s: %s", style("ERROR", "red", stderr, noColor), ttyText(stderr, src.Path), ttyText(stderr, msg)))
+			writeErr(stderr, fmt.Sprintf("%s %s: %s", style("ERROR", "red", stderr, cc), ttyText(stderr, src.Path, cc), ttyText(stderr, msg, cc)))
 		}
 	}
 }
@@ -218,7 +248,7 @@ func buildJSONPayload(
 		cmd = "check"
 	}
 	warnings := make([]jsonIssue, 0, summary.WarningCount())
-	errs := make([]jsonIssue, 0, summary.ErrorCount())
+	errs := make([]jsonIssue, 0, summary.ErrorCount()+len(summary.FatalErrors))
 	for _, src := range summary.Sources {
 		for _, msg := range src.Warnings {
 			warnings = append(warnings, jsonIssue{Source: src.Path, Message: msg})
@@ -226,6 +256,9 @@ func buildJSONPayload(
 		for _, msg := range src.Errors {
 			errs = append(errs, jsonIssue{Source: src.Path, Message: msg})
 		}
+	}
+	for _, pe := range summary.FatalErrors {
+		errs = append(errs, jsonIssue{Source: pe.Path, Message: pe.Message})
 	}
 	mappings := make([]jsonMapping, 0, len(summary.Plans))
 	for _, p := range summary.Plans {
@@ -276,8 +309,8 @@ func SanitizeTTYText(s string) string {
 	return b.String()
 }
 
-func ttyText(w io.Writer, s string) string {
-	if isFileTTY(w) {
+func ttyText(w io.Writer, s string, cc colorConfig) string {
+	if isFileTTY(w) || useColor(w, cc) {
 		return SanitizeTTYText(s)
 	}
 	return s
@@ -303,7 +336,7 @@ func SanitizeDiffForTTY(s string) string {
 	return b.String()
 }
 
-func renderBuildSummary(stdout io.Writer, summary supagents.BuildSummary, diffs []string, noWrite, verbose, noColor bool) error {
+func renderBuildSummary(stdout io.Writer, summary supagents.BuildSummary, diffs []string, noWrite, verbose bool, cc colorConfig) error {
 	verb := "wrote"
 	if noWrite {
 		verb = "would write"
@@ -329,11 +362,11 @@ func renderBuildSummary(stdout io.Writer, summary supagents.BuildSummary, diffs 
 		rows = append(rows, []string{"-", "-", "obsolete", o})
 	}
 	if len(rows) > 0 {
-		if err := writeTable(stdout, []string{"SOURCE", "TARGET", "STATUS", "OUTPUT"}, rows, buildSummaryTone, noColor); err != nil {
+		if err := writeTable(stdout, []string{"SOURCE", "TARGET", "STATUS", "OUTPUT"}, rows, buildSummaryTone, cc); err != nil {
 			return err
 		}
 	}
-	escapeDiff := isFileTTY(stdout)
+	escapeDiff := isFileTTY(stdout) || useColor(stdout, cc)
 	for _, d := range diffs {
 		if escapeDiff {
 			d = SanitizeDiffForTTY(d)
@@ -348,7 +381,7 @@ func renderBuildSummary(stdout io.Writer, summary supagents.BuildSummary, diffs 
 	}
 	line := fmt.Sprintf(
 		"%s: %d %s, %d unchanged, %d obsolete, %d warnings, %d errors\n",
-		style("Summary", "bold", stdout, noColor),
+		style("Summary", "bold", stdout, cc),
 		len(summary.Written), summaryVerb,
 		len(summary.SkippedUnchanged),
 		len(summary.Orphans),

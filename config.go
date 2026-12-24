@@ -12,8 +12,8 @@ import (
 
 	"go.yaml.in/yaml/v4"
 
-	"github.com/fmind/supagents/v3/internal/frontmatter"
-	"github.com/fmind/supagents/v3/internal/fsutil"
+	"github.com/fmind/supagents/v4/internal/frontmatter"
+	"github.com/fmind/supagents/v4/internal/fsutil"
 )
 
 // Scope selects whether outputs target the current project or the user's home.
@@ -70,12 +70,152 @@ type TargetConfig struct {
 	BodyKey        string
 }
 
+type targetSpec struct {
+	name           string
+	globalPath     string
+	projectPath    string
+	filenameSuffix string
+	format         OutputFormat
+	bodyKey        string
+	requiredFields []string
+	initDefaults   func(*yaml.Node)
+}
+
+func setInitStr(m *yaml.Node, k, v string) {
+	frontmatter.MapSet(m, frontmatter.StringNode(k), frontmatter.StringNode(v))
+}
+
+func setInitBool(m *yaml.Node, k string, v bool) {
+	val := "false"
+	if v {
+		val = "true"
+	}
+	frontmatter.MapSet(m, frontmatter.StringNode(k), &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: val})
+}
+
+var bundledTargets = []targetSpec{
+	{
+		name: "AGY", globalPath: "~/.gemini/config/agents", projectPath: ".agents/agents",
+		initDefaults: func(m *yaml.Node) { setInitBool(m, "subagent", true); setInitStr(m, "model", "inherit") },
+	},
+	{
+		name: "CLAUDE", globalPath: "~/.claude/agents", projectPath: ".claude/agents",
+		initDefaults: func(m *yaml.Node) { setInitStr(m, "model", "inherit") },
+	},
+	{
+		name: "CODEX", globalPath: "~/.codex/agents", projectPath: ".codex/agents",
+		filenameSuffix: ".toml", format: FormatTOML, requiredFields: []string{"name", "description"},
+	},
+	{name: "COPILOT", globalPath: "~/.copilot/agents", projectPath: ".github/agents", filenameSuffix: ".agent.md"},
+	{
+		name: "CURSOR", globalPath: "~/.cursor/agents", projectPath: ".cursor/agents",
+		initDefaults: func(m *yaml.Node) { setInitStr(m, "model", "inherit"); setInitBool(m, "readonly", false) },
+	},
+	{
+		name: "FACTORY", globalPath: "~/.factory/droids", projectPath: ".factory/droids",
+		initDefaults: func(m *yaml.Node) { setInitStr(m, "model", "inherit") },
+	},
+	{
+		name: "GEMINI", globalPath: "~/.gemini/agents", projectPath: ".gemini/agents",
+		initDefaults: func(m *yaml.Node) {
+			setInitStr(m, "kind", "local")
+			frontmatter.MapSet(m, frontmatter.StringNode("tools"), &yaml.Node{
+				Kind: yaml.SequenceNode, Tag: "!!seq", Content: []*yaml.Node{frontmatter.StringNode("*")},
+			})
+		},
+	},
+	{name: "GROK", globalPath: "~/.grok/agents", projectPath: ".grok/agents"},
+	{
+		name: "KILO", globalPath: "~/.config/kilo/agents", projectPath: ".kilo/agents",
+		initDefaults: func(m *yaml.Node) { setInitStr(m, "mode", "subagent") },
+	},
+	{name: "KIRO", globalPath: "~/.kiro/agents", projectPath: ".kiro/agents"},
+	{
+		name: "OPENCODE", globalPath: "~/.config/opencode/agents", projectPath: ".opencode/agents",
+		initDefaults: func(m *yaml.Node) { setInitStr(m, "mode", "subagent") },
+	},
+	{name: "PI", globalPath: "~/.pi/agent/agents", projectPath: ".pi/agents"},
+	{
+		name: "VIBE", globalPath: "~/.vibe/agents", projectPath: ".vibe/agents",
+		filenameSuffix: ".toml", format: FormatTOML, bodyKey: "instructions",
+		initDefaults: func(m *yaml.Node) { setInitStr(m, "agent_type", "subagent") },
+	},
+}
+
+func targetSpecByName(name string) (targetSpec, bool) {
+	upper := strings.ToUpper(name)
+	for _, spec := range bundledTargets {
+		if spec.name == upper {
+			return spec, true
+		}
+	}
+	return targetSpec{}, false
+}
+
+func targetRequiredFields(name string) []string {
+	spec, ok := targetSpecByName(name)
+	if !ok {
+		return nil
+	}
+	return spec.requiredFields
+}
+
+func targetInitDefaults(name string) *yaml.Node {
+	m := frontmatter.NewMapping()
+	if spec, ok := targetSpecByName(name); ok && spec.initDefaults != nil {
+		spec.initDefaults(m)
+	}
+	return m
+}
+
+func validateScope(scope Scope) error {
+	if scope != ScopeProject && scope != ScopeGlobal {
+		return fmt.Errorf("invalid scope %q (expected %q or %q)", scope, ScopeProject, ScopeGlobal)
+	}
+	return nil
+}
+
+func validateTargetName(name string) error {
+	if strings.TrimSpace(name) != name || fsutil.HasControlChars(name) || strings.ContainsFunc(name, unicode.IsSpace) {
+		return errors.New("target names must not contain whitespace or control characters")
+	}
+	if !hasUppercaseForm(name) {
+		return errors.New("target names must contain a letter with an uppercase form")
+	}
+	return nil
+}
+
 func validateTargetPath(value, fieldName string) error {
 	if strings.TrimSpace(value) == "" || strings.ContainsRune(value, 0) {
 		return fmt.Errorf("%s must be a non-empty path without NUL characters", fieldName)
 	}
 	if fsutil.HasControlChars(value) {
 		return fmt.Errorf("%s must not contain control characters", fieldName)
+	}
+	return nil
+}
+
+func validateFilenameSuffix(suffix string) error {
+	if !strings.HasPrefix(suffix, ".") ||
+		suffix == "." ||
+		suffix == ".." ||
+		strings.ContainsAny(suffix, `/\*?[]`+"\x00") ||
+		fsutil.HasControlChars(suffix) {
+		return errors.New("filename_suffix must be an extension without separators, globs, or control characters")
+	}
+	return nil
+}
+
+func validateFormat(format OutputFormat) error {
+	if format != FormatMarkdown && format != FormatTOML {
+		return errors.New("format must be one of [markdown toml]")
+	}
+	return nil
+}
+
+func validateBodyKey(bodyKey string) error {
+	if strings.TrimSpace(bodyKey) == "" || fsutil.HasControlChars(bodyKey) {
+		return errors.New("body_key must be a non-empty string without control characters")
 	}
 	return nil
 }
@@ -91,123 +231,46 @@ func (tc *TargetConfig) Validate() error {
 	if tc.FilenameSuffix == "" {
 		tc.FilenameSuffix = ".md"
 	}
-	if !strings.HasPrefix(tc.FilenameSuffix, ".") ||
-		tc.FilenameSuffix == "." ||
-		tc.FilenameSuffix == ".." ||
-		strings.ContainsAny(tc.FilenameSuffix, `/\*?[]`+"\x00") ||
-		fsutil.HasControlChars(tc.FilenameSuffix) {
-		return errors.New("filename_suffix must be an extension without separators, globs, or control characters")
+	if err := validateFilenameSuffix(tc.FilenameSuffix); err != nil {
+		return err
 	}
 	if tc.Format == "" {
 		tc.Format = FormatMarkdown
 	}
-	if tc.Format != FormatMarkdown && tc.Format != FormatTOML {
-		return errors.New("format must be one of [markdown toml]")
+	if err := validateFormat(tc.Format); err != nil {
+		return err
 	}
 	if tc.BodyKey == "" {
 		tc.BodyKey = defaultBodyKey
 	}
-	if strings.TrimSpace(tc.BodyKey) == "" || fsutil.HasControlChars(tc.BodyKey) {
-		return errors.New("body_key must be a non-empty string without control characters")
-	}
-	return nil
+	return validateBodyKey(tc.BodyKey)
 }
 
 // DefaultTargets returns a fresh copy of the 13 bundled target definitions.
 func DefaultTargets() map[string]TargetConfig {
-	return map[string]TargetConfig{
-		"AGY": {
-			GlobalPath:     "~/.gemini/config/agents",
-			ProjectPath:    ".agents/agents",
-			FilenameSuffix: ".md",
-			Format:         FormatMarkdown,
-			BodyKey:        defaultBodyKey,
-		},
-		"CLAUDE": {
-			GlobalPath:     "~/.claude/agents",
-			ProjectPath:    ".claude/agents",
-			FilenameSuffix: ".md",
-			Format:         FormatMarkdown,
-			BodyKey:        defaultBodyKey,
-		},
-		"CODEX": {
-			GlobalPath:     "~/.codex/agents",
-			ProjectPath:    ".codex/agents",
-			FilenameSuffix: ".toml",
-			Format:         FormatTOML,
-			BodyKey:        defaultBodyKey,
-		},
-		"COPILOT": {
-			GlobalPath:     "~/.copilot/agents",
-			ProjectPath:    ".github/agents",
-			FilenameSuffix: ".agent.md",
-			Format:         FormatMarkdown,
-			BodyKey:        defaultBodyKey,
-		},
-		"CURSOR": {
-			GlobalPath:     "~/.cursor/agents",
-			ProjectPath:    ".cursor/agents",
-			FilenameSuffix: ".md",
-			Format:         FormatMarkdown,
-			BodyKey:        defaultBodyKey,
-		},
-		"FACTORY": {
-			GlobalPath:     "~/.factory/droids",
-			ProjectPath:    ".factory/droids",
-			FilenameSuffix: ".md",
-			Format:         FormatMarkdown,
-			BodyKey:        defaultBodyKey,
-		},
-		"GEMINI": {
-			GlobalPath:     "~/.gemini/agents",
-			ProjectPath:    ".gemini/agents",
-			FilenameSuffix: ".md",
-			Format:         FormatMarkdown,
-			BodyKey:        defaultBodyKey,
-		},
-		"GROK": {
-			GlobalPath:     "~/.grok/agents",
-			ProjectPath:    ".grok/agents",
-			FilenameSuffix: ".md",
-			Format:         FormatMarkdown,
-			BodyKey:        defaultBodyKey,
-		},
-		"KILO": {
-			GlobalPath:     "~/.config/kilo/agents",
-			ProjectPath:    ".kilo/agents",
-			FilenameSuffix: ".md",
-			Format:         FormatMarkdown,
-			BodyKey:        defaultBodyKey,
-		},
-		"KIRO": {
-			GlobalPath:     "~/.kiro/agents",
-			ProjectPath:    ".kiro/agents",
-			FilenameSuffix: ".md",
-			Format:         FormatMarkdown,
-			BodyKey:        defaultBodyKey,
-		},
-		"OPENCODE": {
-			GlobalPath:     "~/.config/opencode/agents",
-			ProjectPath:    ".opencode/agents",
-			FilenameSuffix: ".md",
-			Format:         FormatMarkdown,
-			BodyKey:        defaultBodyKey,
-		},
-		"PI": {
-			GlobalPath:     "~/.pi/agent/agents",
-			ProjectPath:    ".pi/agents",
-			FilenameSuffix: ".md",
-			Format:         FormatMarkdown,
-			BodyKey:        defaultBodyKey,
-		},
-		"VIBE": {
-			GlobalPath:     "~/.vibe/agents",
-			ProjectPath:    ".vibe/agents",
-			FilenameSuffix: ".toml",
-			Format:         FormatTOML,
-			BodyKey:        "instructions",
-		},
+	out := make(map[string]TargetConfig, len(bundledTargets))
+	for _, spec := range bundledTargets {
+		suffix := spec.filenameSuffix
+		if suffix == "" {
+			suffix = ".md"
+		}
+		format := spec.format
+		if format == "" {
+			format = FormatMarkdown
+		}
+		bodyKey := spec.bodyKey
+		if bodyKey == "" {
+			bodyKey = defaultBodyKey
+		}
+		out[spec.name] = TargetConfig{
+			GlobalPath:     spec.globalPath,
+			ProjectPath:    spec.projectPath,
+			FilenameSuffix: suffix,
+			Format:         format,
+			BodyKey:        bodyKey,
+		}
 	}
+	return out
 }
 
 // Config holds validated target definitions and tracks targets whose project_path
@@ -228,8 +291,8 @@ func NewConfig(targets map[string]TargetConfig, explicitProject map[string]bool)
 		}
 	}
 	for k, tc := range targets {
-		if !hasUppercaseForm(k) {
-			return nil, &ConfigError{Message: "invalid config: target names must contain a letter with an uppercase form"}
+		if err := validateTargetName(k); err != nil {
+			return nil, &ConfigError{Message: fmt.Sprintf("invalid config: %v", err)}
 		}
 		upper := strings.ToUpper(k)
 		if _, dup := norm[upper]; dup {
@@ -267,9 +330,47 @@ func (c *Config) TargetNames() []string {
 	return slices.Sorted(maps.Keys(c.targets))
 }
 
+// ResolveTargets validates and normalizes target names into an uppercase filter map.
+func (c *Config) ResolveTargets(raw []string) (map[string]bool, error) {
+	targets := make(map[string]bool, len(raw))
+	var unknown []string
+	for _, t := range raw {
+		upper := strings.ToUpper(t)
+		if _, ok := c.Target(upper); !ok {
+			if !slices.Contains(unknown, upper) {
+				unknown = append(unknown, upper)
+			}
+			continue
+		}
+		targets[upper] = true
+	}
+	if len(unknown) > 0 {
+		slices.Sort(unknown)
+		return nil, fmt.Errorf("unknown target(s): %s. Known: %s", strings.Join(unknown, ", "), strings.Join(c.TargetNames(), ", "))
+	}
+	return targets, nil
+}
+
 // IsExplicitProject reports whether target's project_path was explicitly configured.
 func (c *Config) IsExplicitProject(name string) bool {
 	return c.explicitProject[strings.ToUpper(name)]
+}
+
+func (c *Config) resolveTargetMap(filter map[string]bool) ([]string, error) {
+	if filter == nil {
+		return c.TargetNames(), nil
+	}
+	var enabled []string
+	for raw, ok := range filter {
+		if ok {
+			enabled = append(enabled, raw)
+		}
+	}
+	resolved, err := c.ResolveTargets(enabled)
+	if err != nil {
+		return nil, err
+	}
+	return slices.Sorted(maps.Keys(resolved)), nil
 }
 
 func (c *Config) knownSet() map[string]bool {
@@ -380,8 +481,8 @@ func mergeConfigNode(root *yaml.Node) (*Config, error) {
 		if nameNode.Kind != yaml.ScalarNode || nameNode.Tag != "!!str" || valNode.Kind != yaml.MappingNode {
 			return nil, &ConfigError{Message: "targets require string names and mapping values"}
 		}
-		if !hasUppercaseForm(nameNode.Value) {
-			return nil, &ConfigError{Message: "invalid config: target names must contain a letter with an uppercase form"}
+		if err := validateTargetName(nameNode.Value); err != nil {
+			return nil, &ConfigError{Message: fmt.Sprintf("invalid config: %v", err)}
 		}
 		key := strings.ToUpper(nameNode.Value)
 		if seen[key] {
@@ -442,20 +543,21 @@ func setTargetField(tc *TargetConfig, key, val string) (bool, error) {
 		tc.ProjectPath = val
 		return true, nil
 	case "filename_suffix":
-		if val == "" {
-			return false, errors.New("filename_suffix must be a non-empty extension")
+		if err := validateFilenameSuffix(val); err != nil {
+			return false, err
 		}
 		tc.FilenameSuffix = val
 		return false, nil
 	case "format":
-		if val == "" {
-			return false, errors.New("format must be one of [markdown toml]")
+		format := OutputFormat(val)
+		if err := validateFormat(format); err != nil {
+			return false, err
 		}
-		tc.Format = OutputFormat(val)
+		tc.Format = format
 		return false, nil
 	case "body_key":
-		if strings.TrimSpace(val) == "" || fsutil.HasControlChars(val) {
-			return false, errors.New("body_key must be a non-empty string without control characters")
+		if err := validateBodyKey(val); err != nil {
+			return false, err
 		}
 		tc.BodyKey = val
 		return false, nil
@@ -501,6 +603,9 @@ func DetectScope(cwd string) Scope {
 
 // ScopeRootDir returns the root directory owning outputs for scope.
 func ScopeRootDir(scope Scope, cwd string) (string, error) {
+	if err := validateScope(scope); err != nil {
+		return "", err
+	}
 	if scope == ScopeProject {
 		return cwd, nil
 	}
@@ -509,6 +614,9 @@ func ScopeRootDir(scope Scope, cwd string) (string, error) {
 
 // SourceRoot returns the default source directory for scope.
 func SourceRoot(scope Scope, cwd string) (string, error) {
+	if err := validateScope(scope); err != nil {
+		return "", err
+	}
 	if scope == ScopeProject {
 		return filepath.Join(cwd, ProjectSourcePath), nil
 	}
@@ -517,6 +625,9 @@ func SourceRoot(scope Scope, cwd string) (string, error) {
 
 // OutputDir resolves the default output directory for target under scope.
 func OutputDir(target TargetConfig, scope Scope, cwd string) (string, error) {
+	if err := validateScope(scope); err != nil {
+		return "", err
+	}
 	if scope == ScopeProject {
 		expanded, err := fsutil.ExpandUser(target.ProjectPath)
 		if err != nil {

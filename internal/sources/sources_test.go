@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fmind/supagents/v3/internal/sources"
+	"github.com/fmind/supagents/v4/internal/sources"
 )
 
 func writeFile(t *testing.T, dir, name, content string) string {
@@ -169,5 +169,18 @@ func TestCollectNonMappingTargetUsesYAMLTypeNames(t *testing.T) {
 		if strings.Contains(joined, py) {
 			t.Errorf("warnings still contain Python type name %q:\n%s", py, joined)
 		}
+	}
+}
+
+func TestCollectNonRegularPartialDiagnostic(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "_dir.md"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dir, "leaf.md", "---\nextends: _dir\nCLAUDE: {}\n---\nBody.\n")
+	_, _, errs := sources.Collect(dir, dir, true, testTargets, true)
+	if len(errs) == 0 || !strings.Contains(errs[0].Message, "partial is not a regular file") {
+		t.Fatalf("expected non-regular partial diagnostic, got %+v", errs)
 	}
 }

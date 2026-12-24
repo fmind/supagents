@@ -5,10 +5,11 @@ import (
 	"encoding/json/v2"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
-	"github.com/fmind/supagents/v3/internal/checkhosts"
+	"github.com/fmind/supagents/v4/internal/checkhosts"
 )
 
 func TestProbeEmptyPathReportsUnavailable(t *testing.T) {
@@ -49,5 +50,109 @@ func TestProbeMissingReviewerNameFails(t *testing.T) {
 	var out bytes.Buffer
 	if _, err := checkhosts.Probe(t.Context(), bad, &out); err == nil {
 		t.Fatal("expected error when name: reviewer is missing")
+	}
+}
+
+func writeHostStub(t *testing.T, dir, name, unixScript, winScript string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		p := filepath.Join(dir, name+".cmd")
+		if err := os.WriteFile(p, []byte(winScript), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, []byte("#!/bin/sh\n"+unixScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func parseRecords(t *testing.T, raw string) map[string]checkhosts.Record {
+	t.Helper()
+	out := make(map[string]checkhosts.Record)
+	for line := range strings.SplitSeq(strings.TrimSpace(raw), "\n") {
+		var rec checkhosts.Record
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("invalid JSON line %q: %v", line, err)
+		}
+		out[rec.Target] = rec
+	}
+	return out
+}
+
+func TestProbeWithStubExecutables(t *testing.T) {
+	binDir := t.TempDir()
+	// AGY: verifies disposable HOME has the compiled global profile.
+	writeHostStub(t, binDir, "agy",
+		"if [ \"$1\" = \"--version\" ]; then echo \"agy 1.0.0\"; exit 0; fi\n"+
+			"if [ -f \"$HOME/.gemini/config/agents/supagents-compatibility-reviewer.md\" ]; then echo \"supagents-compatibility-reviewer\"; exit 0; fi\n"+
+			"exit 1\n",
+		"@echo off\r\nif \"%1\"==\"--version\" (echo agy 1.0.0 & exit /b 0)\r\nif exist \"%USERPROFILE%\\.gemini\\config\\agents\\supagents-compatibility-reviewer.md\" (echo supagents-compatibility-reviewer & exit /b 0)\r\nexit /b 1\r\n",
+	)
+	// CLAUDE: version-only host, verifies secret env vars are scrubbed and control chars escaped.
+	writeHostStub(t, binDir, "claude",
+		"if [ -n \"$ANTHROPIC_API_KEY\" ] || [ -n \"$GH_TOKEN\" ]; then echo \"leaked\"; exit 2; fi\n"+
+			"printf 'claude 2.0.0 \\033[31m\\n'\n",
+		"@echo off\r\nif defined ANTHROPIC_API_KEY exit /b 2\r\nif defined GH_TOKEN exit /b 2\r\necho claude 2.0.0\r\n",
+	)
+	// GROK: discovery passes.
+	writeHostStub(t, binDir, "grok",
+		"if [ \"$1\" = \"--version\" ]; then echo \"grok 0.9.0\"; exit 0; fi\n"+
+			"echo \"{\\\"agents\\\":[\\\"supagents-compatibility-reviewer\\\"]}\"\n",
+		"@echo off\r\nif \"%1\"==\"--version\" (echo grok 0.9.0 & exit /b 0)\r\necho supagents-compatibility-reviewer\r\n",
+	)
+	// OPENCODE: discovery omits synthetic reviewer -> fails.
+	writeHostStub(t, binDir, "opencode",
+		"if [ \"$1\" = \"--version\" ]; then echo \"opencode 0.5.0\"; exit 0; fi\n"+
+			"echo \"other-agent\"\n",
+		"@echo off\r\nif \"%1\"==\"--version\" (echo opencode 0.5.0 & exit /b 0)\r\necho other-agent\r\n",
+	)
+	// CODEX: version fails with exit status 1 -> probe_error recorded.
+	writeHostStub(t, binDir, "codex",
+		"exit 1\n",
+		"@echo off\r\nexit /b 1\r\n",
+	)
+	// VIBE inside mise/shims path: unconfigured shim ignored cleanly.
+	miseShimDir := filepath.Join(binDir, "mise", "shims")
+	if err := os.MkdirAll(miseShimDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeHostStub(t, miseShimDir, "vibe",
+		"echo \"mise ERROR No version is set for shim: vibe\" >&2\nexit 1\n",
+		"@echo off\r\necho mise ERROR No version is set for shim: vibe 1>&2\r\nexit /b 1\r\n",
+	)
+
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+miseShimDir)
+	t.Setenv("ANTHROPIC_API_KEY", "sk-test-secret")
+	t.Setenv("GH_TOKEN", "ghp-test-secret")
+	example := filepath.Join("..", "..", "examples", "reviewer.md")
+
+	var out bytes.Buffer
+	ok, err := checkhosts.Probe(t.Context(), example, &out)
+	if err != nil {
+		t.Fatalf("Probe error: %v", err)
+	}
+	if ok {
+		t.Fatal("expected ok=false when opencode fails discovery and codex fails --version")
+	}
+	recs := parseRecords(t, out.String())
+	if recs["AGY"].Version != "agy 1.0.0" || recs["AGY"].Discovery != "passed" || recs["AGY"].Scope != "global" {
+		t.Fatalf("unexpected AGY record: %+v", recs["AGY"])
+	}
+	if !strings.HasPrefix(recs["CLAUDE"].Version, "claude 2.0.0") || strings.Contains(recs["CLAUDE"].Version, "\x1b") || recs["CLAUDE"].Discovery != "not tested" {
+		t.Fatalf("unexpected CLAUDE record: %+v", recs["CLAUDE"])
+	}
+	if recs["GROK"].Discovery != "passed" {
+		t.Fatalf("unexpected GROK record: %+v", recs["GROK"])
+	}
+	if recs["OPENCODE"].Discovery != "failed" {
+		t.Fatalf("unexpected OPENCODE record: %+v", recs["OPENCODE"])
+	}
+	if recs["CODEX"].ProbeError != "exit status 1" {
+		t.Fatalf("unexpected CODEX record: %+v", recs["CODEX"])
+	}
+	if recs["VIBE"].Version != "unavailable" || recs["VIBE"].ProbeError != "" {
+		t.Fatalf("unconfigured mise shim should stay unavailable with no probe_error: %+v", recs["VIBE"])
 	}
 }

@@ -8,10 +8,13 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 
 	"go.yaml.in/yaml/v4"
+	"go.yaml.in/yaml/v4/plugin/aliasdata"
+	"go.yaml.in/yaml/v4/plugin/loaderlimits"
 )
 
 const (
@@ -19,6 +22,8 @@ const (
 	BodySlot = "{{BODY}}"
 	// MaxDepth bounds YAML nesting depth to guard against deeply nested payloads.
 	MaxDepth = 64
+	// MaxFrontmatterBytes bounds raw frontmatter YAML byte size before parsing.
+	MaxFrontmatterBytes = 1 << 20
 	// MaxNodes bounds total YAML node count to guard against expansion DoS.
 	MaxNodes = 100_000
 )
@@ -111,6 +116,37 @@ func ValidateNode(n *yaml.Node, maxDepth int) error {
 	return validateNodeDepth(n, 0, maxDepth, &count)
 }
 
+func canonicalScalarKey(k *yaml.Node) (string, error) {
+	switch k.Tag {
+	case "!!null":
+		return "null", nil
+	case "!!bool":
+		var b bool
+		if err := k.Decode(&b); err != nil {
+			return "", fmt.Errorf("invalid boolean mapping key %q: %w", k.Value, err)
+		}
+		return strconv.FormatBool(b), nil
+	case "!!int":
+		var iv int64
+		if err := k.Decode(&iv); err == nil {
+			return strconv.FormatInt(iv, 10), nil
+		}
+		var uv uint64
+		if err := k.Decode(&uv); err == nil {
+			return strconv.FormatUint(uv, 10), nil
+		}
+		return k.Value, nil
+	case "!!float":
+		var f float64
+		if err := k.Decode(&f); err != nil {
+			return "", fmt.Errorf("invalid float mapping key %q: %w", k.Value, err)
+		}
+		return strconv.FormatFloat(f, 'g', -1, 64), nil
+	default:
+		return k.Value, nil
+	}
+}
+
 func validateMappingKeys(n *yaml.Node) error {
 	if n.Kind != yaml.MappingNode {
 		return nil
@@ -119,9 +155,12 @@ func validateMappingKeys(n *yaml.Node) error {
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		k := n.Content[i]
 		if k.Kind != yaml.ScalarNode {
-			continue
+			return errors.New("YAML mapping keys must be scalars")
 		}
-		id := k.Tag + "\x00" + k.Value
+		id, err := canonicalScalarKey(k)
+		if err != nil {
+			return err
+		}
 		if _, dup := seen[id]; dup {
 			return fmt.Errorf("duplicate YAML mapping key %q", k.Value)
 		}
@@ -160,25 +199,47 @@ func NewMapping() *yaml.Node {
 	return &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 }
 
-// ParseMapping parses YAML text into a validated mapping node (empty on blank/null).
+// ParseMapping parses YAML text into a validated mapping node (empty on blank/null)
+// with parse-time byte, depth, and alias limits.
 func ParseMapping(text string) (*yaml.Node, error) {
+	if len(text) > MaxFrontmatterBytes {
+		return nil, &ParseError{Message: fmt.Sprintf("invalid YAML frontmatter: exceeds maximum size (%d bytes)", MaxFrontmatterBytes)}
+	}
 	if strings.TrimSpace(text) == "" {
 		return NewMapping(), nil
 	}
+	aliasPlugin, err := aliasdata.New(aliasdata.WithDisable(true))
+	if err != nil {
+		return nil, &ParseError{Message: fmt.Sprintf("invalid YAML frontmatter: %v", err)}
+	}
+	loader, err := yaml.NewLoader(
+		strings.NewReader(text),
+		yaml.WithPlugin(
+			loaderlimits.New(loaderlimits.DepthValue(MaxDepth)),
+			aliasPlugin,
+		),
+	)
+	if err != nil {
+		return nil, &ParseError{Message: fmt.Sprintf("invalid YAML frontmatter: %v", err)}
+	}
 	var doc yaml.Node
-	dec := yaml.NewDecoder(strings.NewReader(text))
-	if err := dec.Decode(&doc); err != nil {
+	if err := loader.Load(&doc); err != nil {
 		if errors.Is(err, io.EOF) {
 			return NewMapping(), nil
 		}
+		msg := err.Error()
+		lower := strings.ToLower(msg)
+		if strings.Contains(lower, "alias") && !strings.Contains(lower, "aliases") {
+			return nil, &ParseError{Message: fmt.Sprintf("invalid YAML frontmatter: YAML aliases are not supported (%s)", msg)}
+		}
 		return nil, &ParseError{Message: fmt.Sprintf("invalid YAML frontmatter: %v", err)}
-	}
-	var extra yaml.Node
-	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
-		return nil, &ParseError{Message: "invalid YAML frontmatter: expected a single YAML document"}
 	}
 	if err := ValidateNode(&doc, MaxDepth); err != nil {
 		return nil, &ParseError{Message: fmt.Sprintf("invalid YAML frontmatter: %v", err)}
+	}
+	var extra yaml.Node
+	if err := loader.Load(&extra); !errors.Is(err, io.EOF) {
+		return nil, &ParseError{Message: "invalid YAML frontmatter: expected a single YAML document"}
 	}
 	if doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 {
 		return NewMapping(), nil
