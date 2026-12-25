@@ -12,32 +12,29 @@ import (
 	"testing"
 )
 
-func buildTestBinary(t *testing.T) (bin, coverDir string) {
+func buildTestBinary(t *testing.T) string {
 	t.Helper()
-	bin = filepath.Join(t.TempDir(), "supagents")
+	bin := filepath.Join(t.TempDir(), "supagents")
 	if runtime.GOOS == "windows" {
 		bin += ".exe"
 	}
-	coverDir = strings.TrimSpace(os.Getenv("SUPAGENTS_TEST_GOCOVERDIR"))
-	args := []string{"build", "-buildvcs=false"}
-	if coverDir != "" {
-		args = append(args, "-cover", "-covermode=atomic", "-coverpkg=./...")
-	}
-	args = append(args, "-o", bin, ".")
-	build := exec.CommandContext(t.Context(), "go", args...)
+	build := exec.CommandContext(t.Context(), "go", "build", "-buildvcs=false", "-o", bin, ".")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build failed: %v\n%s", err, out)
 	}
-	return bin, coverDir
+	return bin
 }
 
-func cleanColorEnv(coverDir string, extra ...string) []string {
+func cleanTestEnv(t *testing.T, extra ...string) []string {
+	t.Helper()
 	skip := map[string]bool{
-		"NO_COLOR":       true,
-		"FORCE_COLOR":    true,
-		"CLICOLOR_FORCE": true,
-		"CLICOLOR":       true,
-		"GOCOVERDIR":     true,
+		"NO_COLOR":             true,
+		"FORCE_COLOR":          true,
+		"CLICOLOR_FORCE":       true,
+		"CLICOLOR":             true,
+		"SUPAGENTS_CONFIG":     true,
+		"SUPAGENTS_SOURCE_DIR": true,
+		"XDG_CONFIG_HOME":      true,
 	}
 	env := make([]string, 0, len(os.Environ())+len(extra)+1)
 	for _, entry := range os.Environ() {
@@ -46,17 +43,15 @@ func cleanColorEnv(coverDir string, extra ...string) []string {
 			env = append(env, entry)
 		}
 	}
-	if coverDir != "" {
-		env = append(env, "GOCOVERDIR="+coverDir)
-	}
+	env = append(env, "XDG_CONFIG_HOME="+t.TempDir())
 	return append(env, extra...)
 }
 
 func TestCLIBinary(t *testing.T) {
 	t.Parallel()
 
-	bin, coverDir := buildTestBinary(t)
-	env := cleanColorEnv(coverDir)
+	bin := buildTestBinary(t)
+	env := cleanTestEnv(t)
 
 	verCmd := exec.CommandContext(t.Context(), bin, "--version")
 	verCmd.Env = env
@@ -157,14 +152,14 @@ func TestCLIBinary(t *testing.T) {
 	colorDir := t.TempDir()
 	alwaysCmd := exec.CommandContext(t.Context(), bin, "list", "--project", "--color=always")
 	alwaysCmd.Dir = colorDir
-	alwaysCmd.Env = cleanColorEnv(coverDir, "NO_COLOR=1")
+	alwaysCmd.Env = cleanTestEnv(t, "NO_COLOR=1")
 	alwaysOut, err := alwaysCmd.Output()
 	if err != nil || !strings.Contains(string(alwaysOut), "\x1b[") {
 		t.Fatalf("--color=always under NO_COLOR=1 = (%q, %v), want ANSI", alwaysOut, err)
 	}
 	clicolorOff := exec.CommandContext(t.Context(), bin, "list", "--project")
 	clicolorOff.Dir = colorDir
-	clicolorOff.Env = cleanColorEnv(coverDir, "CLICOLOR=0")
+	clicolorOff.Env = cleanTestEnv(t, "CLICOLOR=0")
 	offOut, err := clicolorOff.Output()
 	if err != nil || strings.Contains(string(offOut), "\x1b[") {
 		t.Fatalf("CLICOLOR=0 = (%q, %v), want plain output", offOut, err)

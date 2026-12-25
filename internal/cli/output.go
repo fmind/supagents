@@ -318,7 +318,7 @@ func SanitizeDiffForTTY(s string) string {
 	return fsutil.EscapeControlRunes(s, func(r rune) bool { return r == '\n' || r == '\t' }, 0)
 }
 
-func renderBuildSummary(stdout io.Writer, summary supagents.BuildSummary, diffs []string, noWrite, verbose bool, cc colorConfig) error {
+func renderBuildSummary(stdout io.Writer, summary supagents.BuildSummary, diffs []string, isCheck, noWrite, verbose bool, cc colorConfig) error {
 	verb := "wrote"
 	if noWrite {
 		verb = "would write"
@@ -361,12 +361,16 @@ func renderBuildSummary(stdout io.Writer, summary supagents.BuildSummary, diffs 
 	if noWrite {
 		summaryVerb = "would change"
 	}
+	obsoletePart := ""
+	if isCheck {
+		obsoletePart = fmt.Sprintf(", %d obsolete", len(summary.Orphans))
+	}
 	line := fmt.Sprintf(
-		"%s: %d %s, %d unchanged, %d obsolete, %d warnings, %d errors\n",
+		"%s: %d %s, %d unchanged%s, %d warnings, %d errors\n",
 		style("Summary", "bold", stdout, cc),
 		len(summary.Written), summaryVerb,
 		len(summary.SkippedUnchanged),
-		len(summary.Orphans),
+		obsoletePart,
 		summary.WarningCount(),
 		len(summary.FatalErrors)+summary.ErrorCount(),
 	)

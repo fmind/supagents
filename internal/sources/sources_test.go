@@ -1,12 +1,14 @@
 package sources_test
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/fmind/supagents/v4/internal/fsutil"
 	"github.com/fmind/supagents/v4/internal/sources"
 )
 
@@ -198,5 +200,53 @@ func TestCollectRejectsUNCOutputDirective(t *testing.T) {
 		if len(errs) > 0 || len(list) != 1 || len(list[0].Errors) == 0 || !strings.Contains(list[0].Errors[0], "UNC") {
 			t.Fatalf("OUTPUT %q should fail with UNC error, got list=%+v errs=%+v", raw, list, errs)
 		}
+	}
+}
+
+func TestPathErrorAndExplicitSourceDirDiagnostics(t *testing.T) {
+	t.Parallel()
+	if got := (sources.PathError{Path: "/a/b", Message: "boom"}).Error(); got != "/a/b: boom" {
+		t.Fatalf("PathError.Error() with path = %q", got)
+	}
+	if got := (sources.PathError{Message: "boom"}).Error(); got != "boom" {
+		t.Fatalf("PathError.Error() without path = %q", got)
+	}
+
+	dir := t.TempDir()
+	fileSrc := writeFile(t, dir, "plain.md", "not a dir\n")
+	_, _, fileErrs := sources.Collect(dir, fileSrc, true, testTargets, true)
+	if len(fileErrs) != 1 || !errors.Is(fileErrs[0], fsutil.ErrNonRegular) || !strings.Contains(fileErrs[0].Message, "not a directory") {
+		t.Fatalf("explicit regular file source-dir got %+v, want ErrNonRegular 'not a directory'", fileErrs)
+	}
+
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		return
+	}
+	pDir := t.TempDir()
+	unreadablePartial := writeFile(t, pDir, "_secret.md", "---\nCLAUDE: {}\n---\nBody.\n")
+	if err := os.Chmod(unreadablePartial, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(unreadablePartial, 0o600) })
+	_, _, pErrs := sources.Collect(pDir, pDir, true, testTargets, true)
+	if len(pErrs) != 1 || !errors.Is(pErrs[0], os.ErrPermission) {
+		t.Fatalf("unreadable partial got %+v, want os.ErrPermission", pErrs)
+	}
+
+	lockedParent := filepath.Join(t.TempDir(), "locked")
+	if err := os.MkdirAll(lockedParent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	nested := filepath.Join(lockedParent, "sources")
+	if err := os.MkdirAll(nested, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(lockedParent, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(lockedParent, 0o700) })
+	_, _, sErrs := sources.Collect(lockedParent, nested, true, testTargets, true)
+	if len(sErrs) != 1 || !errors.Is(sErrs[0], os.ErrPermission) || strings.Contains(sErrs[0].Message, "does not exist") {
+		t.Fatalf("unreadable explicit source-dir parent got %+v, want os.ErrPermission without 'does not exist'", sErrs)
 	}
 }

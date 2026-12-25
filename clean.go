@@ -52,8 +52,7 @@ func PlanClean(opts Options) CleanPlan {
 		return CleanPlan{FatalErrors: []PathError{{Path: "", Message: err.Error(), Err: err}}}
 	}
 	rawSources, partialPaths, planned, fatal := collectAndPlanPaths(resolved, true)
-	pubSources := toPublicSources(rawSources)
-	plans := renderPlans(planned, pubSources)
+	pubSources, plans := compilePlans(rawSources, planned)
 	inputs := buildInputIndex(pubSources, partialPaths, len(fatal) == 0)
 	fatal = append(fatal, checkPlanCollisions(plans, inputs, nil)...)
 	plan := CleanPlan{Sources: pubSources, FatalErrors: fatal}
@@ -229,27 +228,6 @@ func scanTargetDir(
 			orphans[resolved] = candidate
 			orphanRoots[candidate] = confinementRoot
 		}
-	}
-	return nil
-}
-
-func checkTargetDirScope(outDir, scopeDir string, allowSymlinkDir bool) *PathError {
-	escaped, err := fsutil.EscapesScope(outDir, scopeDir, false)
-	if err != nil {
-		return &PathError{Path: outDir, Message: err.Error(), Err: err}
-	}
-	if escaped {
-		return &PathError{Path: outDir, Message: "output directory resolves outside " + scopeDir}
-	}
-	if allowSymlinkDir {
-		return nil
-	}
-	link, err := fsutil.FindSymlinkUnder(outDir, scopeDir)
-	if err != nil {
-		return &PathError{Path: outDir, Message: err.Error(), Err: err}
-	}
-	if link != "" {
-		return &PathError{Path: link, Message: "refusing symlinked output directory: " + link, Err: fsutil.ErrSymlink}
 	}
 	return nil
 }

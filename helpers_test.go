@@ -35,11 +35,7 @@ func buildBinary() (string, error) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		args := []string{"build"}
-		if strings.TrimSpace(os.Getenv("SUPAGENTS_TEST_GOCOVERDIR")) != "" {
-			args = append(args, "-cover", "-covermode=atomic", "-coverpkg=./...")
-		}
-		args = append(args, "-o", target, "./cmd/supagents")
+		args := []string{"build", "-o", target, "./cmd/supagents"}
 		cmd := exec.CommandContext(ctx, "go", args...)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			errBuild = &buildError{msg: string(out), err: err}
@@ -58,7 +54,15 @@ type buildError struct {
 func (e *buildError) Error() string { return e.err.Error() + ": " + e.msg }
 
 func TestMain(m *testing.M) {
+	xdg, err := os.MkdirTemp("", "supagents-test-xdg-*")
+	if err != nil {
+		panic(err)
+	}
+	_ = os.Setenv("XDG_CONFIG_HOME", xdg)
+	_ = os.Unsetenv("SUPAGENTS_CONFIG")
+	_ = os.Unsetenv("SUPAGENTS_SOURCE_DIR")
 	defer func() {
+		_ = os.RemoveAll(xdg)
 		if binPath != "" {
 			_ = os.RemoveAll(filepath.Dir(binPath))
 		}
@@ -133,9 +137,6 @@ func cleanEnv(fallbackHome string, overrides []string) []string {
 	}
 	if runtime.GOOS == "windows" && homeOverride != "" && !hasExplicitUserProfile {
 		env = setEnvVar(env, "USERPROFILE", "USERPROFILE="+homeOverride)
-	}
-	if coverDir := strings.TrimSpace(os.Getenv("SUPAGENTS_TEST_GOCOVERDIR")); coverDir != "" {
-		env = setEnvVar(env, "GOCOVERDIR", "GOCOVERDIR="+coverDir)
 	}
 	return env
 }

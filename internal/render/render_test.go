@@ -71,13 +71,16 @@ empty_map: {}
 	if err != nil {
 		t.Fatal(err)
 	}
-	encoded, err := render.EncodeTOML(node)
+	encoded, err := render.EncodeTOMLWithBody(node, "body", "x\n")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var got map[string]any
 	if err := toml.Unmarshal([]byte(encoded), &got); err != nil {
 		t.Fatalf("go-toml rejected emitted TOML:\n%s\nerr: %v", encoded, err)
+	}
+	if got["body"] != "x\n" {
+		t.Fatalf("body = %#v, want %q", got["body"], "x\n")
 	}
 	if enabled, ok := got["enabled"].(bool); got["name"] != "reviewer" || got["count"] != int64(42) || !ok || enabled {
 		t.Fatalf("unexpected decoded values: %#v", got)
@@ -98,7 +101,7 @@ func TestEncodeTOMLRejectsNull(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := render.EncodeTOML(node); err == nil || !strings.Contains(err.Error(), "null") {
+	if _, err := render.EncodeTOMLWithBody(node, "body", "x\n"); err == nil || !strings.Contains(err.Error(), "null") {
 		t.Fatalf("expected null error, got %v", err)
 	}
 }
@@ -109,7 +112,7 @@ func TestEncodeTOMLRejectsUint64Overflow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := render.EncodeTOML(node); err == nil || !strings.Contains(err.Error(), "64-bit") {
+	if _, err := render.EncodeTOMLWithBody(node, "body", "x\n"); err == nil || !strings.Contains(err.Error(), "64-bit") {
 		t.Fatalf("expected signed 64-bit overflow error, got %v", err)
 	}
 }
@@ -124,8 +127,8 @@ func TestEncodeTOMLBoundaries(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := render.EncodeTOML(node); err == nil || !strings.Contains(err.Error(), "null") {
-			t.Fatalf("EncodeTOML(%q) expected null error, got %v", src, err)
+		if _, err := render.EncodeTOMLWithBody(node, "body", "x\n"); err == nil || !strings.Contains(err.Error(), "null") {
+			t.Fatalf("EncodeTOMLWithBody(%q) expected null error, got %v", src, err)
 		}
 	}
 
@@ -141,7 +144,7 @@ func TestEncodeTOMLBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	encoded, err := render.EncodeTOML(node)
+	encoded, err := render.EncodeTOMLWithBody(node, "body", "x\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +178,7 @@ func TestEncodeTOMLBoundaries(t *testing.T) {
 			{Kind: yaml.ScalarNode, Tag: "!!str", Value: string([]byte{0xff, 0xfe})},
 		},
 	}
-	if _, err := render.EncodeTOML(badUTF8); err == nil || !strings.Contains(err.Error(), "UTF-8") {
+	if _, err := render.EncodeTOMLWithBody(badUTF8, "body", "x\n"); err == nil || !strings.Contains(err.Error(), "UTF-8") {
 		t.Fatalf("expected invalid UTF-8 error, got %v", err)
 	}
 }

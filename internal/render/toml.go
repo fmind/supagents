@@ -10,26 +10,6 @@ import (
 	"go.yaml.in/yaml/v4"
 )
 
-// EncodeTOML validates a YAML mapping node and serializes it as deterministic
-// TOML using github.com/pelletier/go-toml/v2.
-func EncodeTOML(mapping *yaml.Node) (string, error) {
-	if mapping == nil {
-		return "", nil
-	}
-	if mapping.Kind != yaml.MappingNode {
-		return "", errors.New("top-level TOML value must be a mapping")
-	}
-	val, err := yamlMappingToGo(mapping)
-	if err != nil {
-		return "", err
-	}
-	out, err := toml.Marshal(val)
-	if err != nil {
-		return "", err
-	}
-	return string(out), nil
-}
-
 // EncodeTOMLWithBody converts mapping directly to a Go map, sets bodyKey to body
 // without cloning the YAML AST, and serializes the result as deterministic TOML.
 func EncodeTOMLWithBody(mapping *yaml.Node, bodyKey, body string) (string, error) {

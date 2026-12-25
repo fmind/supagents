@@ -3,9 +3,17 @@
 package fsutil
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"syscall"
 )
+
+const errDirectory = syscall.Errno(267)
+
+func isNotDirErr(err error) bool {
+	return errors.Is(err, errDirectory)
+}
 
 func openRegularRead(path string, followSymlinks bool) (*os.File, error) {
 	var linfo os.FileInfo

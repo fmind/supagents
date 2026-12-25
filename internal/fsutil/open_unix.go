@@ -9,6 +9,10 @@ import (
 	"syscall"
 )
 
+func isNotDirErr(err error) bool {
+	return errors.Is(err, syscall.ENOTDIR)
+}
+
 func openRegularRead(path string, followSymlinks bool) (*os.File, error) {
 	flags := syscall.O_RDONLY | syscall.O_NONBLOCK
 	if !followSymlinks {

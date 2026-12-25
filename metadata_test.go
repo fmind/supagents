@@ -164,6 +164,7 @@ func TestDocumentedReviewerCompilesForAllTargets(t *testing.T) {
 	cwd := t.TempDir()
 	res := supagents.Build(supagents.Options{
 		Scope:     supagents.ScopeProject,
+		Config:    supagents.DefaultConfig(),
 		CWD:       cwd,
 		SourceDir: "examples",
 		Strict:    true,
@@ -212,6 +213,7 @@ func TestDocumentedReviewerCompilesForAllTargets(t *testing.T) {
 	}
 	checked := supagents.Check(supagents.Options{
 		Scope:     supagents.ScopeProject,
+		Config:    supagents.DefaultConfig(),
 		CWD:       cwd,
 		SourceDir: "examples",
 	})

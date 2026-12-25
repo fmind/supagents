@@ -51,7 +51,7 @@ func collectDiffs(ctx *runContext, summary *supagents.BuildSummary) (map[string]
 	record := func(path, content string) {
 		d, err := summary.DiffOutput(path, content)
 		if err != nil {
-			summary.FatalErrors = append(summary.FatalErrors, supagents.PathError{Path: path, Message: err.Error()})
+			summary.FatalErrors = append(summary.FatalErrors, supagents.PathError{Path: path, Message: err.Error(), Err: err})
 			if !ctx.asJSON {
 				writeErr(ctx.stderr, fmt.Sprintf("%s Could not preview %s: %s", style("ERROR", "red", ctx.stderr, ctx.color), ttyText(ctx.stderr, path, ctx.color), ttyText(ctx.stderr, err.Error(), ctx.color)))
 			}
@@ -148,7 +148,7 @@ func emitBuildResult(
 	if ctx.quiet {
 		return nil
 	}
-	return renderBuildSummary(ctx.stdout, summary, orderedDiffs, noWrite, verbose, ctx.color)
+	return renderBuildSummary(ctx.stdout, summary, orderedDiffs, isCheck, noWrite, verbose, ctx.color)
 }
 
 func buildCommand(stdin io.Reader, stdout, stderr io.Writer, onUsage cli.OnUsageErrorFunc) *cli.Command {
@@ -466,7 +466,7 @@ func initCommand(stdin io.Reader, stdout, stderr io.Writer, onUsage cli.OnUsageE
 	}
 }
 
-func emitListOutput(ctx *runContext, plans []supagents.Plan, hasErrors bool) error {
+func emitListOutput(ctx *runContext, plans []supagents.Plan, warnings []jsonIssue, hasErrors bool) error {
 	if ctx.asJSON {
 		items := make([]jsonMapping, 0, len(plans))
 		for _, p := range plans {
@@ -478,12 +478,14 @@ func emitListOutput(ctx *runContext, plans []supagents.Plan, hasErrors bool) err
 			Scope     string        `json:"scope"`
 			SourceDir string        `json:"source_dir"`
 			Items     []jsonMapping `json:"items"`
+			Warnings  []jsonIssue   `json:"warnings"`
 		}{
 			OK:        true,
 			Command:   "list",
 			Scope:     string(ctx.scope),
 			SourceDir: ctx.effectiveSourceDir,
 			Items:     items,
+			Warnings:  nonNilSlice(warnings),
 		}
 		return emitJSON(ctx.stdout, payload)
 	}
@@ -538,7 +540,14 @@ func runList(goCtx context.Context, ctx *runContext) error {
 		}
 		return cli.Exit("", exitFail)
 	}
-	if !ctx.asJSON {
+	var warnings []jsonIssue
+	if ctx.asJSON {
+		for _, src := range res.Sources {
+			for _, msg := range src.Warnings {
+				warnings = append(warnings, jsonIssue{Source: src.Path, Message: msg})
+			}
+		}
+	} else {
 		printSourceIssues(ctx.stderr, res.Sources, ctx.color)
 	}
 	var firstSrcCodeMsg, firstSrcDisplay string
@@ -553,7 +562,7 @@ func runList(goCtx context.Context, ctx *runContext) error {
 		return cliError{code: classifyErrorCode(nil, firstSrcCodeMsg), exitCode: exitFail, msg: firstSrcDisplay}
 	}
 	hasErrors := firstSrcDisplay != ""
-	if err := emitListOutput(ctx, res.Plans, hasErrors); err != nil {
+	if err := emitListOutput(ctx, res.Plans, warnings, hasErrors); err != nil {
 		return err
 	}
 	if hasErrors {
@@ -566,7 +575,7 @@ func listCommand(stdin io.Reader, stdout, stderr io.Writer, onUsage cli.OnUsageE
 	return &cli.Command{
 		Name:         "list",
 		Usage:        "List defined sources and the outputs each would produce (read-only).",
-		Description:  "Read-only. Env: SUPAGENTS_CONFIG, SUPAGENTS_SOURCE_DIR.\n--json emits {ok, command, scope, source_dir, items}; failures emit a JSON error envelope on stderr.\n\nExamples:\n  supagents list --project\n  supagents list --project --json\n  supagents list --global --target claude",
+		Description:  "Read-only. Env: SUPAGENTS_CONFIG, SUPAGENTS_SOURCE_DIR.\n--json emits {ok, command, scope, source_dir, items, warnings}; failures emit a JSON error envelope on stderr.\n\nExamples:\n  supagents list --project\n  supagents list --project --json\n  supagents list --global --target claude",
 		Flags:        append(sharedFlags(), customOutputFlag()),
 		OnUsageError: onUsage,
 		Action: func(goCtx context.Context, c *cli.Command) error {

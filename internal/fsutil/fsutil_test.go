@@ -151,8 +151,8 @@ func TestCheckParentDirs(t *testing.T) {
 	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := fsutil.CheckParentDirs(filepath.Join(file, "child")); err == nil || !strings.Contains(err.Error(), "not a directory") {
-		t.Fatalf("expected non-dir error, got %v", err)
+	if err := fsutil.CheckParentDirs(filepath.Join(file, "child")); err == nil || !strings.Contains(err.Error(), "not a directory") || !errors.Is(err, fsutil.ErrNonRegular) {
+		t.Fatalf("expected non-dir ErrNonRegular error, got %v", err)
 	}
 	broken := filepath.Join(dir, "broken")
 	if err := os.Symlink(filepath.Join(dir, "missing"), broken); err != nil {
@@ -161,8 +161,8 @@ func TestCheckParentDirs(t *testing.T) {
 		}
 		t.Fatal(err)
 	}
-	if err := fsutil.CheckParentDirs(filepath.Join(broken, "child")); err == nil || !strings.Contains(err.Error(), "broken symlink") {
-		t.Fatalf("expected broken symlink error, got %v", err)
+	if err := fsutil.CheckParentDirs(filepath.Join(broken, "child")); err == nil || !strings.Contains(err.Error(), "broken symlink") || !errors.Is(err, fsutil.ErrSymlink) {
+		t.Fatalf("expected broken symlink ErrSymlink error, got %v", err)
 	}
 }
 
@@ -522,6 +522,9 @@ func TestAtomicWriteInScopeFailsClosedOutsideScope(t *testing.T) {
 	if _, err := os.Stat(target); !os.IsNotExist(err) {
 		t.Fatalf("outside target was written: stat err=%v", err)
 	}
+	if _, err := fsutil.AtomicWriteInScope(scope, scope, "evil\n", false, nil); !errors.Is(err, fsutil.ErrNonRegular) {
+		t.Fatalf("AtomicWriteInScope(scope, scope) = %v, want ErrNonRegular", err)
+	}
 }
 
 func TestCheckParentDirsRejectsSymlinkToFile(t *testing.T) {
@@ -538,12 +541,12 @@ func TestCheckParentDirsRejectsSymlinkToFile(t *testing.T) {
 	if err := os.Symlink(file, link); err != nil {
 		t.Fatal(err)
 	}
-	if err := fsutil.CheckParentDirs(link); err == nil || !strings.Contains(err.Error(), "not a directory") {
-		t.Fatalf("CheckParentDirs(symlink-to-file) = %v, want 'not a directory'", err)
+	if err := fsutil.CheckParentDirs(link); err == nil || !strings.Contains(err.Error(), "not a directory") || !errors.Is(err, fsutil.ErrNonRegular) {
+		t.Fatalf("CheckParentDirs(symlink-to-file) = %v, want 'not a directory' (ErrNonRegular)", err)
 	}
 }
 
-func TestReadDirInScopeAndRemoveCheckedRegularInScope(t *testing.T) {
+func TestScopeRootReadDirAndRemoveCheckedRegularInScope(t *testing.T) {
 	t.Parallel()
 	base := t.TempDir()
 	scope := filepath.Join(base, "repo")
@@ -564,15 +567,20 @@ func TestReadDirInScopeAndRemoveCheckedRegularInScope(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	entries, err := fsutil.ReadDirInScope(scope, inDir)
+	sr, err := fsutil.OpenScope(scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sr.Close() })
+	entries, err := sr.ReadDir(inDir)
 	if err != nil || len(entries) != 1 || entries[0].Name() != "a.md" {
-		t.Fatalf("ReadDirInScope(inDir) = (%v, %v)", entries, err)
+		t.Fatalf("ScopeRoot.ReadDir(inDir) = (%v, %v)", entries, err)
 	}
-	if _, err := fsutil.ReadDirInScope(scope, outside); err == nil {
-		t.Fatal("ReadDirInScope(outside) must fail closed")
+	if _, err := sr.ReadDir(outside); err == nil {
+		t.Fatal("ScopeRoot.ReadDir(outside) must fail closed")
 	}
-	if _, err := fsutil.ReadDirInScope(scope, filepath.Join(scope, "missing")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("ReadDirInScope(missing) = %v, want ErrNotExist", err)
+	if _, err := sr.ReadDir(filepath.Join(scope, "missing")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("ScopeRoot.ReadDir(missing) = %v, want ErrNotExist", err)
 	}
 
 	if err := fsutil.RemoveCheckedRegularInScope(scope, outFile, func(string) error { return nil }); err == nil {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -95,15 +96,39 @@ func colorConfigFrom(c *cli.Command) colorConfig {
 	return colorConfig{mode: "auto", noColor: false}
 }
 
-var prescanValueFlags = map[string]bool{
-	"-t": true, "--target": true,
-	"-c": true, "--config": true,
-	"--source-dir": true,
-	"--color":      true,
+type prescanMeta struct {
+	valueFlags map[string]bool
+	subcmds    map[string]bool
 }
 
-var prescanSubcommands = map[string]bool{
-	"build": true, "check": true, "clean": true, "init": true, "list": true,
+func collectPrescanMeta(root *cli.Command) prescanMeta {
+	meta := prescanMeta{
+		valueFlags: make(map[string]bool),
+		subcmds:    make(map[string]bool, len(root.Commands)),
+	}
+	recordFlags := func(flags []cli.Flag) {
+		for _, f := range flags {
+			if _, isBool := f.(*cli.BoolFlag); isBool {
+				continue
+			}
+			for _, name := range f.Names() {
+				if len(name) == 1 {
+					meta.valueFlags["-"+name] = true
+				} else {
+					meta.valueFlags["--"+name] = true
+				}
+			}
+		}
+	}
+	recordFlags(root.Flags)
+	for _, sub := range root.Commands {
+		meta.subcmds[sub.Name] = true
+		for _, alias := range sub.Aliases {
+			meta.subcmds[alias] = true
+		}
+		recordFlags(sub.Flags)
+	}
+	return meta
 }
 
 func parseBoolToken(v string) (val, ok bool) {
@@ -169,7 +194,7 @@ func (s *prescanState) recordColor(tok string) {
 	}
 }
 
-func prescanFlags(args []string) runFlags {
+func prescanFlags(args []string, meta prescanMeta) runFlags {
 	s := prescanState{
 		rootColor: colorConfig{mode: "auto"},
 		subColor:  colorConfig{mode: "auto"},
@@ -179,7 +204,7 @@ func prescanFlags(args []string) runFlags {
 		if a == "--" {
 			break
 		}
-		if prescanValueFlags[a] {
+		if meta.valueFlags[a] {
 			if a == "--color" && i+1 < len(args) {
 				s.recordColor("--color=" + args[i+1])
 			}
@@ -195,9 +220,10 @@ func prescanFlags(args []string) runFlags {
 			}
 			continue
 		}
-		if !s.inSubcmd && prescanSubcommands[a] {
-			s.inSubcmd = true
+		if !s.inSubcmd && !meta.subcmds[a] {
+			break
 		}
+		s.inSubcmd = true
 	}
 	color := s.rootColor
 	if s.subColorSet {
@@ -209,10 +235,10 @@ func prescanFlags(args []string) runFlags {
 func attachFlagCapture(cmd *cli.Command, capture func(*cli.Command)) {
 	prevBefore := cmd.Before
 	cmd.Before = func(ctx context.Context, c *cli.Command) (context.Context, error) {
+		capture(c)
 		if c.IsSet("color") && c.String("color") == "" {
 			return ctx, cli.Exit(errors.New(`invalid --color value "" (expected auto, always, or never)`), exitUsage)
 		}
-		capture(c)
 		if prevBefore != nil {
 			return prevBefore(ctx, c)
 		}
@@ -239,18 +265,10 @@ func signalExitCode(ctx context.Context) (int, bool) {
 
 func classifyErrorCode(err error, msg string) string {
 	if ce, ok := errors.AsType[*supagents.ConfigError](err); ok {
-		switch {
-		case strings.HasPrefix(ce.Message, "config file does not exist:"):
-			return "not_found"
-		case strings.HasPrefix(ce.Message, "cannot access config path "):
-			return "io_error"
-		case strings.HasPrefix(ce.Message, "config path is not a regular file:"):
-			return "conflict"
-		case ce.Err != nil:
+		if ce.Err != nil {
 			return classifyErrorCode(ce.Err, "")
-		default:
-			return "runtime_error"
 		}
+		return "runtime_error"
 	}
 	if errors.Is(err, os.ErrNotExist) {
 		return "not_found"
@@ -261,17 +279,23 @@ func classifyErrorCode(err error, msg string) string {
 	if errors.Is(err, os.ErrExist) || errors.Is(err, fsutil.ErrSymlink) || errors.Is(err, fsutil.ErrNonRegular) {
 		return "conflict"
 	}
+	if _, ok := errors.AsType[*fs.PathError](err); ok {
+		return "io_error"
+	}
+	if _, ok := errors.AsType[*os.LinkError](err); ok {
+		return "io_error"
+	}
 	lower := strings.ToLower(msg)
 	switch {
-	case strings.Contains(lower, "does not exist") || strings.Contains(lower, "not found"):
-		return "not_found"
 	case strings.Contains(lower, "already exists") || strings.Contains(lower, "refusing") ||
-		strings.Contains(lower, "multiple outputs") || strings.Contains(lower, "overwrite") ||
-		strings.Contains(lower, "cannot clean"):
+		strings.Contains(lower, "refuses ") || strings.Contains(lower, "multiple outputs") ||
+		strings.Contains(lower, "overwrite") || strings.Contains(lower, "cannot clean"):
 		return "conflict"
 	case strings.Contains(lower, "write failed") || strings.Contains(lower, "permission denied") ||
 		strings.Contains(lower, "cannot access"):
 		return "io_error"
+	case strings.Contains(lower, "does not exist") || strings.Contains(lower, "not found"):
+		return "not_found"
 	default:
 		return "runtime_error"
 	}
@@ -302,12 +326,14 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return
 		}
 		flags.color = colorConfigFrom(c)
-		flags.asJSON = effectiveBool(c, "json")
+		if c != c.Root() {
+			flags.asJSON = effectiveBool(c, "json")
+		}
 	}
 
 	root := newRootCommand(stdin, stdout, stderr, version, &unknownCmd)
 	attachFlagCapture(root, capture)
-	flags = prescanFlags(args[1:])
+	flags = prescanFlags(args[1:], collectPrescanMeta(root))
 	err := root.Run(ctx, args)
 	if code, ok := signalExitCode(ctx); ok {
 		return code

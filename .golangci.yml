@@ -2,10 +2,7 @@
 # Docs: https://golangci-lint.run/docs/configuration/file/
 version: "2"
 run:
-  tests: true
   timeout: 10m
-  issues-exit-code: 1
-  relative-path-mode: cfg
   allow-parallel-runners: true
 formatters:
   enable:
@@ -24,7 +21,6 @@ formatters:
         clothe-returns: true
         balance-calls: true
 linters:
-  default: standard
   enable:
     - asasalint
     - asciicheck
@@ -107,14 +103,8 @@ linters:
           - gosec
           - nestif
   settings:
-    dupl:
-      threshold: 150
     errcheck:
       check-type-assertions: true
-      # Allow explicit blank discards like `_, _ = fmt.Fprintf(...)` and `_ = f.Close()`.
-      check-blank: false
-    errorlint:
-      errorf: true
     exhaustive:
       default-signifies-exhaustive: true
       ignore-types:
@@ -147,7 +137,6 @@ linters:
         - regexpSimplify
         - unnamedResult
     godoclint:
-      default: basic
       enable:
         - no-unused-link
     gomoddirectives:
@@ -179,10 +168,7 @@ linters:
       mode: restricted
     nakedret:
       max-func-lines: 0
-    nestif:
-      min-complexity: 5
     nolintlint:
-      allow-unused: false
       require-explanation: true
       require-specific: true
     recvcheck:

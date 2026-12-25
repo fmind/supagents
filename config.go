@@ -406,10 +406,10 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, &ConfigError{Message: "cannot access config path " + resolved, Err: serr}
 	}
 	if explicit && !existsOrLink {
-		return nil, &ConfigError{Message: "config file does not exist: " + resolved}
+		return nil, &ConfigError{Message: "config file " + resolved, Err: os.ErrNotExist}
 	}
 	if existsOrLink && !isFile {
-		return nil, &ConfigError{Message: "config path is not a regular file: " + resolved}
+		return nil, &ConfigError{Message: "config path " + resolved, Err: fsutil.ErrNonRegular}
 	}
 	if !isFile {
 		return DefaultConfig(), nil
@@ -417,7 +417,7 @@ func LoadConfig(path string) (*Config, error) {
 
 	content, err := fsutil.ReadRegularUTF8(resolved, true)
 	if err != nil {
-		return nil, &ConfigError{Message: "invalid YAML in " + resolved, Err: err}
+		return nil, &ConfigError{Message: "cannot read config " + resolved, Err: err}
 	}
 	return parseConfigYAML(resolved, content)
 }

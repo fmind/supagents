@@ -67,7 +67,7 @@ run = [
   "lefthook validate",
   "dprint check",
   "lychee --offline --include-fragments --no-progress --extensions md .",
-  "arbitre --strict-exit",
+  "arbitre",
   "betterleaks config check --config .betterleaks.toml",
   "betterleaks fs . --config .betterleaks.toml --redact=100 --no-banner",
 ]
@@ -102,15 +102,8 @@ env.TZ = "UTC"
 run = "gotestsum --format pkgname --format-hide-empty-pkg --raw-command -- go tool go-claims check -test-json -race ./... -- -shuffle=on"
 
 [tasks.upgrade]
-description = "Upgrade Go deps, Go tools, mise pins, GitHub Actions SHAs, and dprint plugins"
-run = [
-  "go get -u ./...",
-  "go get -u tool",
-  "go mod tidy",
-  "sh -c 'set -e; specs=$(mise outdated --bump --no-global --json | jq -r \"to_entries[] | \\\"\\(.key)@\\(.value.bump // .value.latest)\\\"\"); [ -z \"$specs\" ] || { mise lock --yes $specs && mise install; }'",
-  "arbitre update --apply",
-  "dprint config update --minimum-dependency-age P2D --yes",
-]
+description = "Upgrade Go dependencies and tools within compatible majors and tidy go.mod"
+run = ["go get -u ./...", "go get -u tool", "go mod tidy"]
 
 [tasks.vuln]
 description = "Scan Go dependencies and stdlib for known vulnerabilities (requires network)"
