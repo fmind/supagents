@@ -356,23 +356,6 @@ func (c *Config) IsExplicitProject(name string) bool {
 	return c.explicitProject[strings.ToUpper(name)]
 }
 
-func (c *Config) resolveTargetMap(filter map[string]bool) ([]string, error) {
-	if filter == nil {
-		return c.TargetNames(), nil
-	}
-	var enabled []string
-	for raw, ok := range filter {
-		if ok {
-			enabled = append(enabled, raw)
-		}
-	}
-	resolved, err := c.ResolveTargets(enabled)
-	if err != nil {
-		return nil, err
-	}
-	return slices.Sorted(maps.Keys(resolved)), nil
-}
-
 func (c *Config) knownSet() map[string]bool {
 	known := make(map[string]bool, len(c.targets))
 	for k := range c.targets {
@@ -587,7 +570,7 @@ func DetectScope(cwd string) Scope {
 		}
 		return ScopeGlobal
 	}
-	if linfo.Mode()&os.ModeSymlink != 0 {
+	if fsutil.IsReparseOrSymlink(linfo.Mode()) {
 		statInfo, statErr := os.Stat(parent)
 		if statErr != nil || !statInfo.IsDir() {
 			return ScopeProject

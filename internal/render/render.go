@@ -3,6 +3,7 @@
 package render
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -25,7 +26,7 @@ const (
 func MarkerLine(relPath string) (string, error) {
 	raw := filepath.ToSlash(relPath)
 	if fsutil.HasControlChars(raw) {
-		return "", &frontmatter.ParseError{Message: "marker source path must not contain control characters"}
+		return "", errors.New("marker source path must not contain control characters")
 	}
 	return MarkerPrefix + raw + MarkerSuffix, nil
 }
@@ -95,7 +96,7 @@ func Output(relPath string, fm *yaml.Node, body, format, bodyKey string) (string
 		return "", err
 	}
 	if !utf8.ValidString(content) {
-		return "", &frontmatter.ParseError{Message: "output cannot be encoded as UTF-8"}
+		return "", errors.New("output cannot be encoded as UTF-8")
 	}
 	return content, nil
 }
@@ -117,20 +118,11 @@ func renderOutputContent(marker string, fm *yaml.Node, trimmedBody, format, body
 
 func renderTOMLOutput(marker string, fm *yaml.Node, trimmedBody, bodyKey string) (string, error) {
 	if frontmatter.MapIndex(fm, bodyKey) >= 0 {
-		return "", &frontmatter.ParseError{Message: fmt.Sprintf("%q is reserved for the source body", bodyKey)}
+		return "", fmt.Errorf("%q is reserved for the source body", bodyKey)
 	}
-	data := frontmatter.CloneNode(fm)
-	if data == nil {
-		data = frontmatter.NewMapping()
-	}
-	frontmatter.MapSet(data, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: bodyKey}, &yaml.Node{
-		Kind:  yaml.ScalarNode,
-		Tag:   "!!str",
-		Value: trimmedBody + "\n",
-	})
-	tomlText, err := EncodeTOML(data)
+	tomlText, err := EncodeTOMLWithBody(fm, bodyKey, trimmedBody+"\n")
 	if err != nil {
-		return "", &frontmatter.ParseError{Message: fmt.Sprintf("frontmatter cannot be represented as TOML: %v", err)}
+		return "", fmt.Errorf("frontmatter cannot be represented as TOML: %w", err)
 	}
 	return marker + "\n" + tomlText, nil
 }

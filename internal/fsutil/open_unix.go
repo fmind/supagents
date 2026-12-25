@@ -24,19 +24,14 @@ func openRegularRead(path string, followSymlinks bool) (*os.File, error) {
 	return f, nil
 }
 
-func openRegularReadRoot(root *os.Root, rel, displayPath string, followSymlinks bool) (*os.File, error) {
-	if !followSymlinks {
-		if info, lerr := root.Lstat(rel); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
-			return nil, fmt.Errorf("%w: %s", ErrSymlink, displayPath)
-		}
+func openRegularReadRoot(root *os.Root, rel, displayPath string) (*os.File, error) {
+	if info, lerr := root.Lstat(rel); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("%w: %s", ErrSymlink, displayPath)
 	}
-	flags := syscall.O_RDONLY | syscall.O_NONBLOCK
-	if !followSymlinks {
-		flags |= syscall.O_NOFOLLOW
-	}
+	flags := syscall.O_RDONLY | syscall.O_NONBLOCK | syscall.O_NOFOLLOW
 	f, err := root.OpenFile(rel, flags, 0)
 	if err != nil {
-		if !followSymlinks && errors.Is(err, syscall.ELOOP) {
+		if errors.Is(err, syscall.ELOOP) {
 			return nil, fmt.Errorf("%w: %s", ErrSymlink, displayPath)
 		}
 		return nil, err

@@ -16,15 +16,10 @@ const (
 	maxMyersD        = 1024
 )
 
-// OutputDiff previews an addition, modification, or removal for path without modifying disk.
-func OutputDiff(path, content string) (string, error) {
-	return OutputDiffInScope("", path, content, nil)
-}
-
 // OutputDiffInScope previews an addition, modification, or removal for path confined to
 // scopeDir via os.OpenRoot, verifying checkOwned on existing files before diffing.
 func OutputDiffInScope(scopeDir, path, content string, checkOwned func(existing string) error) (string, error) {
-	previous, err := fsutil.ReadRegularUTF8InScope(scopeDir, path, false)
+	previous, err := fsutil.ReadRegularUTF8InScope(scopeDir, path)
 	exists := true
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
@@ -178,15 +173,7 @@ func myersDiff(a, b []string, oldBase, newBase int) []diffOp {
 	maxD := n + m
 	limit := min(maxD, maxMyersD)
 	trace := make([][]int, 0, min(limit+1, 64))
-	x0, y0 := 0, 0
-	for x0 < n && y0 < m && a[x0] == b[y0] {
-		x0++
-		y0++
-	}
-	trace = append(trace, []int{x0})
-	if x0 == n && y0 == m {
-		return backtrackMyers(a, b, trace, oldBase, newBase)
-	}
+	trace = append(trace, []int{0})
 
 	found := false
 	for d := 1; d <= limit; d++ {

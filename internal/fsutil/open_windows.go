@@ -14,7 +14,7 @@ func openRegularRead(path string, followSymlinks bool) (*os.File, error) {
 		if err != nil {
 			return nil, err
 		}
-		if isReparseOrSymlink(info.Mode()) {
+		if IsReparseOrSymlink(info.Mode()) {
 			return nil, fmt.Errorf("%w: %s", ErrSymlink, path)
 		}
 		if !info.Mode().IsRegular() {
@@ -40,35 +40,29 @@ func openRegularRead(path string, followSymlinks bool) (*os.File, error) {
 	return f, nil
 }
 
-func openRegularReadRoot(root *os.Root, rel, displayPath string, followSymlinks bool) (*os.File, error) {
-	var linfo os.FileInfo
-	if !followSymlinks {
-		info, err := root.Lstat(rel)
-		if err != nil {
-			return nil, err
-		}
-		if isReparseOrSymlink(info.Mode()) {
-			return nil, fmt.Errorf("%w: %s", ErrSymlink, displayPath)
-		}
-		if !info.Mode().IsRegular() {
-			return nil, fmt.Errorf("%w: %s", ErrNonRegular, displayPath)
-		}
-		linfo = info
+func openRegularReadRoot(root *os.Root, rel, displayPath string) (*os.File, error) {
+	info, err := root.Lstat(rel)
+	if err != nil {
+		return nil, err
+	}
+	if IsReparseOrSymlink(info.Mode()) {
+		return nil, fmt.Errorf("%w: %s", ErrSymlink, displayPath)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: %s", ErrNonRegular, displayPath)
 	}
 	f, err := root.Open(rel)
 	if err != nil {
 		return nil, err
 	}
-	if !followSymlinks && linfo != nil {
-		finfo, err := f.Stat()
-		if err != nil {
-			_ = f.Close()
-			return nil, err
-		}
-		if !os.SameFile(linfo, finfo) {
-			_ = f.Close()
-			return nil, fmt.Errorf("%w: %s", ErrSymlink, displayPath)
-		}
+	finfo, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if !os.SameFile(info, finfo) {
+		_ = f.Close()
+		return nil, fmt.Errorf("%w: %s", ErrSymlink, displayPath)
 	}
 	return f, nil
 }

@@ -49,14 +49,14 @@ func (p CleanPlan) Unlink(path string) error {
 func PlanClean(opts Options) CleanPlan {
 	resolved, err := resolveOpts(opts)
 	if err != nil {
-		return CleanPlan{FatalErrors: []PathError{{Path: "", Message: err.Error()}}}
+		return CleanPlan{FatalErrors: []PathError{{Path: "", Message: err.Error(), Err: err}}}
 	}
 	rawSources, partialPaths, planned, fatal := collectAndPlanPaths(resolved, true)
 	pubSources := toPublicSources(rawSources)
-	if len(fatal) > 0 {
-		return CleanPlan{Sources: pubSources, FatalErrors: fatal}
-	}
-	plan := CleanPlan{Sources: pubSources}
+	plans := renderPlans(planned, pubSources)
+	inputs := buildInputIndex(pubSources, partialPaths, len(fatal) == 0)
+	fatal = append(fatal, checkPlanCollisions(plans, inputs, nil)...)
+	plan := CleanPlan{Sources: pubSources, FatalErrors: fatal}
 	if plan.HasBlockers() {
 		return plan
 	}
@@ -72,35 +72,58 @@ func PlanClean(opts Options) CleanPlan {
 
 // UnlinkOrphan re-verifies the ownership marker on path and removes it through
 // the same os.OpenRoot directory handle.
+//
+// Deprecated: Use [CleanPlan.Unlink] instead.
 func UnlinkOrphan(path string) error {
 	return fsutil.RemoveCheckedRegular(path, checkOwnedContent)
 }
 
-func collectExpectedPaths(rawSources []*sources.Source, partialPaths []string, planned []plannedPath) map[string]bool {
-	expected := make(map[string]bool, len(planned)+len(rawSources)+len(partialPaths))
+func planAllExpectedPaths(rawSources []*sources.Source, partialPaths []string, planned []plannedPath, opts Options) *pathIndex {
+	expected := newPathIndex(len(planned) + len(rawSources) + len(partialPaths))
 	for _, p := range planned {
 		if res, err := fsutil.ResolvePath(p.outputPath); err == nil {
-			expected[res] = true
+			expected.add(res)
 		}
 	}
 	for _, src := range rawSources {
 		if res, err := fsutil.ResolvePath(src.Path); err == nil {
-			expected[res] = true
+			expected.add(res)
+		}
+		if opts.Targets == nil {
+			continue
+		}
+		// Protect active outputs emitted by sibling targets sharing a scanned directory.
+		// Skip unresolvable directives because they cannot correspond to a valid emitted file.
+		for tname, block := range src.Targets {
+			if opts.Targets[tname] {
+				continue
+			}
+			tc, ok := opts.Config.Target(tname)
+			if !ok {
+				continue
+			}
+			outPath, err := resolveOutputPath(src, tc, opts.Scope, opts.CWD, block)
+			if err != nil {
+				continue
+			}
+			if res, rerr := fsutil.ResolvePath(outPath); rerr == nil {
+				expected.add(res)
+			}
 		}
 	}
 	for _, p := range partialPaths {
 		if res, err := fsutil.ResolvePath(p); err == nil {
-			expected[res] = true
+			expected.add(res)
 		}
 	}
 	return expected
 }
 
 func scanOrphans(rawSources []*sources.Source, partialPaths []string, planned []plannedPath, opts Options) ([]string, map[string]string, *PathError) {
-	expected := collectExpectedPaths(rawSources, partialPaths, planned)
+	expected := planAllExpectedPaths(rawSources, partialPaths, planned, opts)
 	scopeDir, err := ScopeRootDir(opts.Scope, opts.CWD)
 	if err != nil {
-		return nil, nil, &PathError{Path: opts.CWD, Message: err.Error()}
+		return nil, nil, &PathError{Path: opts.CWD, Message: err.Error(), Err: err}
 	}
 	orphans := make(map[string]string)
 	orphanRoots := make(map[string]string)
@@ -115,7 +138,7 @@ func scanOrphans(rawSources []*sources.Source, partialPaths []string, planned []
 			if opts.Scope == ScopeGlobal {
 				rawDir = tc.GlobalPath
 			}
-			return nil, nil, &PathError{Path: rawDir, Message: err.Error()}
+			return nil, nil, &PathError{Path: rawDir, Message: err.Error(), Err: err}
 		}
 		allowSymlinkDir := opts.Scope != ScopeProject || opts.Config.IsExplicitProject(tname)
 		if scanErr := scanTargetDir(outDir, tc, scopeDir, expected, orphans, orphanRoots, allowSymlinkDir); scanErr != nil {
@@ -130,11 +153,34 @@ func scanOrphans(rawSources []*sources.Source, partialPaths []string, planned []
 	return out, orphanRoots, nil
 }
 
+func handleDirOpenErr(outDir string, err error) *PathError {
+	if errors.Is(err, os.ErrNotExist) {
+		if isLink, _ := fsutil.IsSymlink(outDir); isLink {
+			return &PathError{Path: outDir, Message: err.Error(), Err: err}
+		}
+		return nil
+	}
+	return &PathError{Path: outDir, Message: err.Error(), Err: err}
+}
+
+func openTargetScope(confinementRoot, outDir string) (*fsutil.ScopeRoot, []os.DirEntry, *PathError) {
+	scopeRoot, err := fsutil.OpenScope(confinementRoot)
+	if err != nil {
+		return nil, nil, handleDirOpenErr(outDir, err)
+	}
+	entries, err := scopeRoot.ReadDir(outDir)
+	if err != nil {
+		_ = scopeRoot.Close()
+		return nil, nil, handleDirOpenErr(outDir, err)
+	}
+	return scopeRoot, entries, nil
+}
+
 func scanTargetDir(
 	outDir string,
 	target TargetConfig,
 	scopeDir string,
-	expected map[string]bool,
+	expected *pathIndex,
 	orphans map[string]string,
 	orphanRoots map[string]string,
 	allowSymlinkDir bool,
@@ -144,21 +190,16 @@ func scanTargetDir(
 	}
 	confinementRoot, err := targetConfinementRoot(scopeDir, outDir)
 	if err != nil {
-		return &PathError{Path: outDir, Message: err.Error()}
+		return &PathError{Path: outDir, Message: err.Error(), Err: err}
 	}
-	entries, err := fsutil.ReadDirInScope(confinementRoot, outDir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			if isLink, _ := fsutil.IsSymlink(outDir); isLink {
-				return &PathError{Path: outDir, Message: err.Error()}
-			}
-			return nil
-		}
-		return &PathError{Path: outDir, Message: err.Error()}
+	scopeRoot, entries, perr := openTargetScope(confinementRoot, outDir)
+	if perr != nil || scopeRoot == nil {
+		return perr
 	}
+	defer func() { _ = scopeRoot.Close() }()
 	resolvedDir, err := fsutil.ResolvePath(outDir)
 	if err != nil {
-		return &PathError{Path: outDir, Message: err.Error()}
+		return &PathError{Path: outDir, Message: err.Error(), Err: err}
 	}
 	for _, entry := range entries {
 		name := entry.Name()
@@ -166,14 +207,14 @@ func scanTargetDir(
 			continue
 		}
 		resolved := filepath.Join(resolvedDir, name)
-		if expected[resolved] {
+		candidate := filepath.Join(outDir, name)
+		if expected.matchesExisting(resolved, candidate) {
 			continue
 		}
 		if _, seen := orphans[resolved]; seen {
 			continue
 		}
-		candidate := filepath.Join(outDir, name)
-		content, readErr := fsutil.ReadRegularUTF8InScope(confinementRoot, candidate, false)
+		content, readErr := scopeRoot.ReadRegularUTF8(candidate)
 		if readErr != nil {
 			if errors.Is(readErr, fsutil.ErrNonRegular) ||
 				errors.Is(readErr, fsutil.ErrSymlink) ||
@@ -182,7 +223,7 @@ func scanTargetDir(
 				errors.Is(readErr, fsutil.ErrFileTooLarge) {
 				continue
 			}
-			return &PathError{Path: candidate, Message: readErr.Error()}
+			return &PathError{Path: candidate, Message: readErr.Error(), Err: readErr}
 		}
 		if render.HasMarker(content) {
 			orphans[resolved] = candidate
@@ -195,7 +236,7 @@ func scanTargetDir(
 func checkTargetDirScope(outDir, scopeDir string, allowSymlinkDir bool) *PathError {
 	escaped, err := fsutil.EscapesScope(outDir, scopeDir, false)
 	if err != nil {
-		return &PathError{Path: outDir, Message: err.Error()}
+		return &PathError{Path: outDir, Message: err.Error(), Err: err}
 	}
 	if escaped {
 		return &PathError{Path: outDir, Message: "output directory resolves outside " + scopeDir}
@@ -205,10 +246,10 @@ func checkTargetDirScope(outDir, scopeDir string, allowSymlinkDir bool) *PathErr
 	}
 	link, err := fsutil.FindSymlinkUnder(outDir, scopeDir)
 	if err != nil {
-		return &PathError{Path: outDir, Message: err.Error()}
+		return &PathError{Path: outDir, Message: err.Error(), Err: err}
 	}
 	if link != "" {
-		return &PathError{Path: link, Message: "refusing symlinked output directory: " + link}
+		return &PathError{Path: link, Message: "refusing symlinked output directory: " + link, Err: fsutil.ErrSymlink}
 	}
 	return nil
 }

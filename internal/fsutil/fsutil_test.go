@@ -425,7 +425,7 @@ func TestReadRegularUTF8InScopeSymlinkedWorkspace(t *testing.T) {
 	if err := os.WriteFile(file, []byte("hello"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got, err := fsutil.ReadRegularUTF8InScope(linkScope, filepath.Join(linkScope, "doc.md"), false)
+	got, err := fsutil.ReadRegularUTF8InScope(linkScope, filepath.Join(linkScope, "doc.md"))
 	if err != nil || got != "hello" {
 		t.Fatalf("ReadRegularUTF8InScope(linkScope) = (%q, %v)", got, err)
 	}
@@ -433,14 +433,14 @@ func TestReadRegularUTF8InScopeSymlinkedWorkspace(t *testing.T) {
 	if err := os.Symlink(file, sym); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fsutil.ReadRegularUTF8InScope(linkScope, filepath.Join(linkScope, "sym.md"), false); !errors.Is(err, fsutil.ErrSymlink) {
+	if _, err := fsutil.ReadRegularUTF8InScope(linkScope, filepath.Join(linkScope, "sym.md")); !errors.Is(err, fsutil.ErrSymlink) {
 		t.Fatalf("expected ErrSymlink, got %v", err)
 	}
 	outsideFile := filepath.Join(outside, "ext.md")
 	if err := os.WriteFile(outsideFile, []byte("ext"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fsutil.ReadRegularUTF8InScope(linkScope, outsideFile, false); err == nil {
+	if _, err := fsutil.ReadRegularUTF8InScope(linkScope, outsideFile); err == nil {
 		t.Fatal("expected error for path outside allowed root")
 	}
 
@@ -464,11 +464,11 @@ func TestReadRegularUTF8InScopeSymlinkedWorkspace(t *testing.T) {
 	if err := os.Symlink(targetDir, absLinkDir); err != nil {
 		t.Fatal(err)
 	}
-	viaGot, err := fsutil.ReadRegularUTF8InScope(linkScope, filepath.Join(linkScope, ".codex", "agents", "ok.md"), false)
+	viaGot, err := fsutil.ReadRegularUTF8InScope(linkScope, filepath.Join(linkScope, ".codex", "agents", "ok.md"))
 	if err != nil || viaGot != "via-abs" {
 		t.Fatalf("ReadRegularUTF8InScope(viaAbsLink regular) = (%q, %v)", viaGot, err)
 	}
-	if _, err := fsutil.ReadRegularUTF8InScope(linkScope, filepath.Join(linkScope, ".codex", "agents", "leaf.md"), false); !errors.Is(err, fsutil.ErrSymlink) {
+	if _, err := fsutil.ReadRegularUTF8InScope(linkScope, filepath.Join(linkScope, ".codex", "agents", "leaf.md")); !errors.Is(err, fsutil.ErrSymlink) {
 		t.Fatalf("ReadRegularUTF8InScope(viaAbsLink leaf symlink) = %v, want ErrSymlink", err)
 	}
 }
@@ -588,5 +588,77 @@ func TestReadDirInScopeAndRemoveCheckedRegularInScope(t *testing.T) {
 	}
 	if _, err := os.Stat(inFile); !os.IsNotExist(err) {
 		t.Fatalf("expected inFile removed, stat err=%v", err)
+	}
+}
+
+func TestUNCAndDevicePathsFailClosed(t *testing.T) {
+	t.Parallel()
+	scope := t.TempDir()
+	for _, p := range []string{
+		"//attacker.example/share/agent.md",
+		`\\attacker.example\share\agent.md`,
+		`\\?\UNC\attacker.example\share\agent.md`,
+		`\\.\pipe\supagents`,
+		`/\attacker.example/share`,
+		`\/attacker.example\share`,
+	} {
+		if !fsutil.IsUNCOrDevicePath(p) {
+			t.Errorf("IsUNCOrDevicePath(%q) = false, want true", p)
+		}
+		if _, err := fsutil.ResolvePath(p); !errors.Is(err, fsutil.ErrUNCPath) {
+			t.Errorf("ResolvePath(%q) = %v, want ErrUNCPath", p, err)
+		}
+		if _, err := fsutil.EscapesScope(p, scope, true); !errors.Is(err, fsutil.ErrUNCPath) {
+			t.Errorf("EscapesScope(%q) = %v, want ErrUNCPath", p, err)
+		}
+		if _, err := fsutil.FindSymlinkUnder(p, scope); !errors.Is(err, fsutil.ErrUNCPath) {
+			t.Errorf("FindSymlinkUnder(%q) = %v, want ErrUNCPath", p, err)
+		}
+	}
+	for _, ok := range []string{"/tmp/a.md", `C:\tmp\a.md`, "rel/a.md", ""} {
+		if fsutil.IsUNCOrDevicePath(ok) {
+			t.Errorf("IsUNCOrDevicePath(%q) = true, want false", ok)
+		}
+	}
+
+	if runtime.GOOS != "windows" {
+		link := filepath.Join(scope, "unc-link")
+		if err := os.Symlink("//attacker.example/share/agent.md", link); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fsutil.ResolvePath(link); !errors.Is(err, fsutil.ErrUNCPath) {
+			t.Fatalf("ResolvePath(symlink->UNC) = %v, want ErrUNCPath", err)
+		}
+	}
+}
+
+func TestReparseRawExpandAndEscapeHelpers(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	if fsutil.IsReparseOrSymlink(0) || fsutil.IsReparseOrSymlink(os.ModeDir) {
+		t.Fatal("regular file or plain dir must not match IsReparseOrSymlink")
+	}
+	if !fsutil.IsReparseOrSymlink(os.ModeSymlink) || !fsutil.IsReparseOrSymlink(os.ModeDir|os.ModeIrregular) {
+		t.Fatal("symlink and NTFS junction modes must match IsReparseOrSymlink")
+	}
+
+	gotJoin := fsutil.JoinRaw(filepath.Join(home, "a"), filepath.FromSlash("link/../b.md"))
+	if !strings.Contains(gotJoin, "link"+string(filepath.Separator)+"..") {
+		t.Fatalf("JoinRaw cleaned traversal segment: %q", gotJoin)
+	}
+	gotHome, err := fsutil.ExpandUserRaw("~/.claude/agents/link/../agent.md")
+	if err != nil || !strings.Contains(gotHome, "link"+string(filepath.Separator)+"..") {
+		t.Fatalf("ExpandUserRaw = (%q, %v), want raw link/.. preserved", gotHome, err)
+	}
+	if _, err := fsutil.ExpandUserRaw("~supagents-nonexistent-user/a"); err == nil {
+		t.Fatal("ExpandUserRaw(~otheruser) must fail")
+	}
+
+	escaped := fsutil.EscapeControlRunes("a\tb\nc\x1b[31m\u202e!", func(r rune) bool { return r == '\n' }, 10)
+	want := "a\\u0009b\nc\\x1b[31m"
+	if escaped != want {
+		t.Fatalf("EscapeControlRunes = %q, want %q", escaped, want)
 	}
 }

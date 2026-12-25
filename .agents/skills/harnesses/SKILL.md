@@ -15,8 +15,7 @@ Maintain target definitions, scaffolds, examples, and isolated discovery probes 
 
 ### 2. Update targets in lockstep
 
-- Update `DefaultTargets()` in [config.go](../../../config.go) with global path, project path, suffix, format, and body key.
-- Add target-specific defaults in `initTargetDefaults` inside [init.go](../../../init.go) when a harness needs non-empty boilerplate (otherwise `init` emits `{}`).
+- Update `bundledTargets` in [config.go](../../../config.go) with global path, project path, suffix, format, body key, `requiredFields`, and an `initDefaults` closure when a harness needs non-empty boilerplate (otherwise `init` emits `{}`).
 - Update [examples/reviewer.md](../../../examples/reviewer.md) with valid current native metadata for every bundled target.
 - Update the CLI executable and discovery command list in [probe.go](../../../internal/checkhosts/probe.go).
 - Update [.gitignore](../../../.gitignore) and `keywords` in [plugin.json](../../../plugin.json).

@@ -184,3 +184,19 @@ func TestCollectNonRegularPartialDiagnostic(t *testing.T) {
 		t.Fatalf("expected non-regular partial diagnostic, got %+v", errs)
 	}
 }
+
+func TestCollectRejectsUNCOutputDirective(t *testing.T) {
+	t.Parallel()
+	for _, raw := range []string{
+		"//attacker.example/share/agent.md",
+		`\\attacker.example\share\agent.md`,
+		`\\?\UNC\attacker.example\share\agent.md`,
+	} {
+		dir := t.TempDir()
+		writeFile(t, dir, "agent.md", "---\nname: agent\nCLAUDE:\n  OUTPUT: "+raw+"\n---\nBody.\n")
+		list, _, errs := sources.Collect(dir, dir, true, testTargets, true)
+		if len(errs) > 0 || len(list) != 1 || len(list[0].Errors) == 0 || !strings.Contains(list[0].Errors[0], "UNC") {
+			t.Fatalf("OUTPUT %q should fail with UNC error, got list=%+v errs=%+v", raw, list, errs)
+		}
+	}
+}

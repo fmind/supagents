@@ -29,7 +29,53 @@ var (
 	ErrInvalidUTF8 = errors.New("not valid UTF-8")
 	// ErrFileTooLarge reports a regular file exceeding MaxFileBytes.
 	ErrFileTooLarge = errors.New("file exceeds maximum size")
+	// ErrUNCPath reports a UNC or Windows device path prefix.
+	ErrUNCPath = errors.New("UNC and device paths are not supported")
 )
+
+func isPathSep(b byte) bool { return b == '/' || b == '\\' }
+
+// IsUNCOrDevicePath reports whether path starts with a UNC or Windows device prefix
+// (//, \\, /\, or \/).
+func IsUNCOrDevicePath(path string) bool {
+	return len(path) >= 2 && isPathSep(path[0]) && isPathSep(path[1])
+}
+
+// JoinRaw joins base and rel with the OS path separator without cleaning ".." segments.
+func JoinRaw(base, rel string) string {
+	if base == "" {
+		return rel
+	}
+	if rel == "" {
+		return base
+	}
+	last := base[len(base)-1]
+	if isPathSep(last) {
+		return base + strings.TrimLeft(rel, `/\`)
+	}
+	return base + string(filepath.Separator) + rel
+}
+
+// ExpandUserRaw expands a leading "~", "~/", or (on Windows) "~\" using os.UserHomeDir
+// without calling filepath.Clean, preserving raw ".." segments for symlink inspection.
+// Explicit "~otheruser" prefixes are rejected with an error.
+func ExpandUserRaw(path string) (string, error) {
+	isHomePrefix := strings.HasPrefix(path, "~/") || (filepath.Separator == '\\' && strings.HasPrefix(path, `~\`))
+	if path != "~" && !isHomePrefix {
+		if strings.HasPrefix(path, "~") {
+			return "", fmt.Errorf("cannot expand user home in %q", path)
+		}
+		return path, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return "", fmt.Errorf("cannot determine home directory: %w", err)
+	}
+	if path == "~" {
+		return home, nil
+	}
+	return JoinRaw(home, filepath.FromSlash(path[2:])), nil
+}
 
 // ExpandUser expands a leading "~", "~/", or (on Windows) "~\" using os.UserHomeDir.
 // Explicit "~otheruser" prefixes are rejected with an error.
@@ -70,6 +116,32 @@ func HasControlChars(s string) bool {
 	return false
 }
 
+// EscapeControlRunes escapes ESC as \x1b and other control, line-separator, or bidi
+// runes as \uXXXX unless permitted by allow. When maxRunes > 0, at most maxRunes input
+// runes are emitted.
+func EscapeControlRunes(s string, allow func(rune) bool, maxRunes int) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	count := 0
+	for _, r := range s {
+		if maxRunes > 0 && count >= maxRunes {
+			break
+		}
+		switch {
+		case allow != nil && allow(r):
+			b.WriteRune(r)
+		case r == 0x1b:
+			b.WriteString(`\x1b`)
+		case IsControlRune(r):
+			_, _ = fmt.Fprintf(&b, `\u%04X`, r)
+		default:
+			b.WriteRune(r)
+		}
+		count++
+	}
+	return b.String()
+}
+
 func readFileChecked(f *os.File, path string) (string, error) {
 	info, err := f.Stat()
 	if err != nil {
@@ -105,8 +177,8 @@ func ReadRegularUTF8(path string, followSymlinks bool) (string, error) {
 	return readFileChecked(f, path)
 }
 
-func readRegularUTF8Root(root *os.Root, rel, displayPath string, followSymlinks bool) (string, error) {
-	f, err := openRegularReadRoot(root, rel, displayPath, followSymlinks)
+func readRegularUTF8Root(root *os.Root, rel, displayPath string) (string, error) {
+	f, err := openRegularReadRoot(root, rel, displayPath)
 	if err != nil {
 		return "", err
 	}
@@ -114,59 +186,101 @@ func readRegularUTF8Root(root *os.Root, rel, displayPath string, followSymlinks 
 	return readFileChecked(f, displayPath)
 }
 
-// ReadRegularUTF8InScope reads path confined to scopeDir using os.OpenRoot when
-// scopeDir is non-empty, failing closed if path resolves outside scopeDir.
-func ReadRegularUTF8InScope(scopeDir, path string, followSymlinks bool) (string, error) {
-	if scopeDir == "" {
-		return ReadRegularUTF8(path, followSymlinks)
-	}
+// ScopeRoot pins an os.OpenRoot handle to a resolved confinement directory so
+// callers can inspect directories and read regular files without reopening the root.
+type ScopeRoot struct {
+	resolvedScope string
+	cleanAbsScope string
+	root          *os.Root
+}
+
+// OpenScope resolves scopeDir once and opens a confined os.OpenRoot handle.
+func OpenScope(scopeDir string) (*ScopeRoot, error) {
 	resolvedScope, err := ResolvePath(scopeDir)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	absScope, err := filepath.Abs(scopeDir)
 	if err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(resolvedScope)
+	if err != nil {
+		return nil, err
+	}
+	return &ScopeRoot{
+		resolvedScope: resolvedScope,
+		cleanAbsScope: filepath.Clean(absScope),
+		root:          root,
+	}, nil
+}
+
+// Close releases the underlying os.OpenRoot handle.
+func (s *ScopeRoot) Close() error {
+	return s.root.Close()
+}
+
+// ReadRegularUTF8 reads a non-symlink regular UTF-8 file confined to s.
+func (s *ScopeRoot) ReadRegularUTF8(path string) (string, error) {
+	rel, err := s.relPath(path, false)
+	if err != nil {
 		return "", err
 	}
+	return readRegularUTF8Root(s.root, rel, path)
+}
+
+// ReadDir lists entries in dir confined to s.
+func (s *ScopeRoot) ReadDir(dir string) ([]os.DirEntry, error) {
+	rel, err := s.relPath(dir, true)
+	if err != nil {
+		return nil, err
+	}
+	f, err := s.root.Open(rel)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return f.ReadDir(-1)
+}
+
+func (s *ScopeRoot) relPath(path string, allowRoot bool) (string, error) {
 	absPath, err := filepath.Abs(path)
 	if err != nil {
 		return "", err
 	}
 	cleanAbsPath := filepath.Clean(absPath)
-	var rel string
-	if !followSymlinks {
-		if cleanAbsPath == resolvedScope || cleanAbsPath == filepath.Clean(absScope) {
-			return "", fmt.Errorf("%w: %s", ErrNonRegular, path)
+	if !IsWithin(cleanAbsPath, s.resolvedScope) && !IsWithin(cleanAbsPath, s.cleanAbsScope) {
+		return "", fmt.Errorf("path resolves outside allowed root: %s", path)
+	}
+	if allowRoot {
+		resolvedTarget, rerr := ResolvePath(cleanAbsPath)
+		if rerr != nil {
+			return "", rerr
 		}
-		resolvedScope, rel, err = resolveScopedPath(scopeDir, path, false)
-		if err != nil {
-			return "", err
-		}
-	} else {
-		var ok bool
-		rel, ok = relToScope(cleanAbsPath, resolvedScope, filepath.Clean(absScope))
-		if !ok {
+		rel, err := filepath.Rel(s.resolvedScope, resolvedTarget)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			return "", fmt.Errorf("path resolves outside allowed root: %s", path)
 		}
+		return rel, nil
 	}
-	root, err := os.OpenRoot(resolvedScope)
+	if cleanAbsPath == s.resolvedScope || cleanAbsPath == s.cleanAbsScope {
+		return "", fmt.Errorf("%w: %s", ErrNonRegular, path)
+	}
+	return resolveScopedWriteRel(s.resolvedScope, cleanAbsPath, path)
+}
+
+// ReadRegularUTF8InScope reads a non-symlink regular UTF-8 file confined to scopeDir
+// using os.OpenRoot when scopeDir is non-empty, failing closed if path resolves outside scopeDir.
+func ReadRegularUTF8InScope(scopeDir, path string) (string, error) {
+	if scopeDir == "" {
+		return ReadRegularUTF8(path, false)
+	}
+	scopeRoot, err := OpenScope(scopeDir)
 	if err != nil {
 		return "", err
 	}
-	defer func() { _ = root.Close() }()
-	return readRegularUTF8Root(root, rel, path, followSymlinks)
-}
-
-func relToScope(cleanAbsPath, resolvedScope, cleanAbsScope string) (string, bool) {
-	if IsWithin(cleanAbsPath, resolvedScope) {
-		rel, err := filepath.Rel(resolvedScope, cleanAbsPath)
-		return rel, err == nil
-	}
-	if IsWithin(cleanAbsPath, cleanAbsScope) {
-		rel, err := filepath.Rel(cleanAbsScope, cleanAbsPath)
-		return rel, err == nil
-	}
-	return "", false
+	defer func() { _ = scopeRoot.Close() }()
+	return scopeRoot.ReadRegularUTF8(path)
 }
 
 // RemoveCheckedRegular verifies path is a regular UTF-8 file passing check and
@@ -179,7 +293,7 @@ func RemoveCheckedRegular(path string, check func(content string) error) error {
 		return err
 	}
 	defer func() { _ = root.Close() }()
-	content, err := readRegularUTF8Root(root, base, path, false)
+	content, err := readRegularUTF8Root(root, base, path)
 	if err != nil {
 		return err
 	}
@@ -195,42 +309,33 @@ func RemoveCheckedRegularInScope(scopeDir, path string, check func(content strin
 	if scopeDir == "" {
 		return RemoveCheckedRegular(path, check)
 	}
-	resolvedScope, rel, err := resolveScopedPath(scopeDir, path, false)
+	scopeRoot, err := OpenScope(scopeDir)
 	if err != nil {
 		return err
 	}
-	root, err := os.OpenRoot(resolvedScope)
+	defer func() { _ = scopeRoot.Close() }()
+	rel, err := scopeRoot.relPath(path, false)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = root.Close() }()
-	content, err := readRegularUTF8Root(root, rel, path, false)
+	content, err := readRegularUTF8Root(scopeRoot.root, rel, path)
 	if err != nil {
 		return err
 	}
 	if err := check(content); err != nil {
 		return err
 	}
-	return root.Remove(rel)
+	return scopeRoot.root.Remove(rel)
 }
 
 // ReadDirInScope lists entries in dir through an os.OpenRoot handle pinned to scopeDir.
 func ReadDirInScope(scopeDir, dir string) ([]os.DirEntry, error) {
-	resolvedScope, rel, err := resolveScopedPath(scopeDir, dir, true)
+	scopeRoot, err := OpenScope(scopeDir)
 	if err != nil {
 		return nil, err
 	}
-	root, err := os.OpenRoot(resolvedScope)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = root.Close() }()
-	f, err := root.Open(rel)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-	return f.ReadDir(-1)
+	defer func() { _ = scopeRoot.Close() }()
+	return scopeRoot.ReadDir(dir)
 }
 
 func resolveScopedPath(scopeDir, path string, allowRoot bool) (resolvedScope, rel string, err error) {
@@ -270,7 +375,8 @@ func resolveScopedPath(scopeDir, path string, allowRoot bool) (resolvedScope, re
 
 const maxSymlinkHops = 40
 
-func isReparseOrSymlink(mode os.FileMode) bool {
+// IsReparseOrSymlink reports whether mode represents a symlink or Windows reparse point.
+func IsReparseOrSymlink(mode os.FileMode) bool {
 	return mode&(os.ModeSymlink|os.ModeIrregular) != 0
 }
 
@@ -292,10 +398,17 @@ func makeRawAbs(path string) (string, error) {
 // ResolvePath resolves symlinks and reparse points in path even when the leaf,
 // trailing segments, or targets do not yet exist. Components are walked left-to-right
 // so ".." is evaluated against the physical directory after preceding symlinks.
+// UNC and Windows device paths fail closed before any filesystem stat call.
 func ResolvePath(path string) (string, error) {
+	if IsUNCOrDevicePath(path) {
+		return "", fmt.Errorf("%w: %s", ErrUNCPath, path)
+	}
 	abs, err := makeRawAbs(path)
 	if err != nil {
 		return "", err
+	}
+	if IsUNCOrDevicePath(abs) {
+		return "", fmt.Errorf("%w: %s", ErrUNCPath, path)
 	}
 	cur := rootPrefix(abs)
 	queue := splitAbsParts(abs)
@@ -319,7 +432,7 @@ func ResolvePath(path string) (string, error) {
 			}
 			return "", err
 		}
-		if !isReparseOrSymlink(info.Mode()) {
+		if !IsReparseOrSymlink(info.Mode()) {
 			cur = next
 			continue
 		}
@@ -330,6 +443,9 @@ func ResolvePath(path string) (string, error) {
 		target, err := os.Readlink(next)
 		if err != nil {
 			return "", err
+		}
+		if IsUNCOrDevicePath(target) {
+			return "", fmt.Errorf("%w: %s", ErrUNCPath, path)
 		}
 		target = filepath.FromSlash(target)
 		if filepath.IsAbs(target) {
@@ -357,10 +473,24 @@ func IsWithin(path, base string) bool {
 
 // EscapesScope reports whether path resolves outside scopeDir.
 // When enforceAlways is false, only paths lexically inside scopeDir are checked for symlink escapes.
+// UNC/device paths fail closed and cross-volume Windows paths return without calling os.Lstat.
 func EscapesScope(path, scopeDir string, enforceAlways bool) (bool, error) {
+	if IsUNCOrDevicePath(path) {
+		return false, fmt.Errorf("%w: %s", ErrUNCPath, path)
+	}
+	rawAbs, err := makeRawAbs(path)
+	if err != nil {
+		return false, err
+	}
+	if IsUNCOrDevicePath(rawAbs) {
+		return false, fmt.Errorf("%w: %s", ErrUNCPath, path)
+	}
 	resolvedScope, err := ResolvePath(scopeDir)
 	if err != nil {
 		return false, err
+	}
+	if filepath.Separator == '\\' && !strings.EqualFold(filepath.VolumeName(rawAbs), filepath.VolumeName(resolvedScope)) {
+		return enforceAlways, nil
 	}
 	if enforceAlways {
 		resolvedPath, err := ResolvePath(path)
@@ -396,7 +526,7 @@ func IsSymlink(path string) (bool, error) {
 		}
 		return false, err
 	}
-	return isReparseOrSymlink(info.Mode()), nil
+	return IsReparseOrSymlink(info.Mode()), nil
 }
 
 // baseAncestorSymlinks collects symlink components that are ancestors of base itself
@@ -431,6 +561,9 @@ func baseAncestorSymlinks(base string) (map[string]bool, error) {
 // outside base's own ancestors. Raw ".." segments are evaluated after checking
 // preceding components so symlink/.. traversals cannot hide the symlink.
 func FindSymlinkUnder(path, base string) (string, error) {
+	if IsUNCOrDevicePath(path) {
+		return "", fmt.Errorf("%w: %s", ErrUNCPath, path)
+	}
 	allowed, err := baseAncestorSymlinks(base)
 	if err != nil {
 		return "", err
@@ -438,6 +571,9 @@ func FindSymlinkUnder(path, base string) (string, error) {
 	absPath, err := makeRawAbs(path)
 	if err != nil {
 		return "", err
+	}
+	if IsUNCOrDevicePath(absPath) {
+		return "", fmt.Errorf("%w: %s", ErrUNCPath, path)
 	}
 	cur := rootPrefix(absPath)
 	for _, part := range splitAbsParts(absPath) {
@@ -493,7 +629,7 @@ func CheckParentDirs(parent string) error {
 }
 
 func checkExistingParent(cur string, info os.FileInfo) error {
-	if isReparseOrSymlink(info.Mode()) {
+	if IsReparseOrSymlink(info.Mode()) {
 		statInfo, statErr := os.Stat(cur)
 		if statErr != nil {
 			if errors.Is(statErr, os.ErrNotExist) {
@@ -592,7 +728,7 @@ func writeInOpenRoot(resolvedScope, rel, displayPath, content string, skipIfUnch
 	}
 	defer func() { _ = root.Close() }()
 	if skipIfUnchanged {
-		if existing, err := readRegularUTF8Root(root, rel, displayPath, false); err == nil && existing == content {
+		if existing, err := readRegularUTF8Root(root, rel, displayPath); err == nil && existing == content {
 			return false, nil
 		}
 	}
@@ -616,7 +752,7 @@ func writeInOpenRoot(resolvedScope, rel, displayPath, content string, skipIfUnch
 		return false, err
 	}
 	if err := checkBeforeRename(checkExisting, func() (string, error) {
-		return readRegularUTF8Root(root, rel, displayPath, false)
+		return readRegularUTF8Root(root, rel, displayPath)
 	}); err != nil {
 		return false, err
 	}

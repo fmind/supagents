@@ -30,6 +30,36 @@ func EncodeTOML(mapping *yaml.Node) (string, error) {
 	return string(out), nil
 }
 
+// EncodeTOMLWithBody converts mapping directly to a Go map, sets bodyKey to body
+// without cloning the YAML AST, and serializes the result as deterministic TOML.
+func EncodeTOMLWithBody(mapping *yaml.Node, bodyKey, body string) (string, error) {
+	var val map[string]any
+	if mapping == nil {
+		val = make(map[string]any, 1)
+	} else {
+		if mapping.Kind != yaml.MappingNode {
+			return "", errors.New("top-level TOML value must be a mapping")
+		}
+		var err error
+		val, err = yamlMappingToGo(mapping)
+		if err != nil {
+			return "", err
+		}
+	}
+	if !utf8.ValidString(bodyKey) {
+		return "", errors.New("TOML key is not valid UTF-8")
+	}
+	if !utf8.ValidString(body) {
+		return "", errors.New("string is not valid UTF-8")
+	}
+	val[bodyKey] = body
+	out, err := toml.Marshal(val)
+	if err != nil {
+		return "", err
+	}
+	return string(out), nil
+}
+
 func yamlMappingToGo(mapping *yaml.Node) (map[string]any, error) {
 	out := make(map[string]any, len(mapping.Content)/2)
 	for i := 0; i+1 < len(mapping.Content); i += 2 {

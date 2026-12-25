@@ -3,8 +3,10 @@ package supagents
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/fmind/supagents/v4/internal/frontmatter"
@@ -41,39 +43,26 @@ func ValidateSourceName(name string) (string, error) {
 
 // InitSource validates and scaffolds a new source Markdown file.
 func InitSource(opts InitOptions) InitResult {
-	stem := opts.Stem
-	if !frontmatter.SourceFilenameRe.MatchString(stem + ".md") {
-		return InitResult{
-			Path: stem + ".md",
-			Err:  fmt.Errorf("name %q must match ^[a-z0-9][a-z0-9_-]*$ (lowercase letters, digits, '-_')", stem),
-		}
+	stem, err := ValidateSourceName(opts.Stem)
+	if err != nil {
+		return InitResult{Path: strings.TrimSuffix(opts.Stem, ".md") + ".md", Err: err}
 	}
-	cfg := opts.Config
-	if cfg == nil {
-		var err error
-		cfg, err = LoadConfig("")
-		if err != nil {
-			return InitResult{Path: stem + ".md", Err: err}
-		}
-	}
-	selected, err := cfg.resolveTargetMap(opts.Targets)
+	resolved, err := resolveOpts(Options{
+		Scope:   opts.Scope,
+		Config:  opts.Config,
+		CWD:     opts.CWD,
+		Targets: opts.Targets,
+	})
 	if err != nil {
 		return InitResult{Path: stem + ".md", Err: err}
 	}
-	cwd := opts.CWD
-	if cwd == "" {
-		cwd, err = os.Getwd()
-		if err != nil {
-			return InitResult{Path: stem + ".md", Targets: selected, Err: err}
-		}
+	var selected []string
+	if resolved.Targets == nil {
+		selected = resolved.Config.TargetNames()
+	} else {
+		selected = slices.Sorted(maps.Keys(resolved.Targets))
 	}
-	scope := opts.Scope
-	if scope == "" {
-		scope = DetectScope(cwd)
-	} else if err := validateScope(scope); err != nil {
-		return InitResult{Path: stem + ".md", Targets: selected, Err: err}
-	}
-	effectiveDir, scopeDir, err := resolveInitDir(scope, cwd, opts.SourceDir)
+	effectiveDir, scopeDir, err := resolveInitDir(resolved.Scope, resolved.CWD, opts.SourceDir)
 	if err != nil {
 		return InitResult{Path: stem + ".md", Targets: selected, Err: fmt.Errorf("cannot resolve source directory: %w", err)}
 	}
@@ -97,7 +86,7 @@ func InitSource(opts InitOptions) InitResult {
 	if !opts.DryRun {
 		checkExisting := func(string) error {
 			if !opts.Force {
-				return fmt.Errorf("%s already exists. Use --force to overwrite", targetPath)
+				return fmt.Errorf("%s %w. Use --force to overwrite", targetPath, os.ErrExist)
 			}
 			return nil
 		}
@@ -156,14 +145,14 @@ func validateInitTarget(targetPath string, force bool, scopeDir string) error {
 		}
 		return fmt.Errorf("cannot inspect %s: %w", targetPath, err)
 	}
-	if linfo.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("refusing to replace a symlink: %s", targetPath)
+	if fsutil.IsReparseOrSymlink(linfo.Mode()) {
+		return fmt.Errorf("refusing to replace a symlink (%w): %s", fsutil.ErrSymlink, targetPath)
 	}
 	if !linfo.Mode().IsRegular() {
-		return fmt.Errorf("%s exists and is not a regular file", targetPath)
+		return fmt.Errorf("%s exists and is %w", targetPath, fsutil.ErrNonRegular)
 	}
 	if !force {
-		return fmt.Errorf("%s already exists. Use --force to overwrite", targetPath)
+		return fmt.Errorf("%s %w. Use --force to overwrite", targetPath, os.ErrExist)
 	}
 	return nil
 }

@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -149,17 +150,17 @@ func checkOwnedContent(content string) error {
 	return nil
 }
 
-func normalizeTargetFilter(filter map[string]bool) map[string]bool {
-	if filter == nil {
-		return nil
-	}
-	norm := make(map[string]bool, len(filter))
-	for k, enabled := range filter {
-		if enabled {
-			norm[strings.ToUpper(k)] = true
+func resolveTargetFilter(cfg *Config, filter map[string]bool) (map[string]bool, error) {
+	var enabled []string
+	for k, ok := range filter {
+		if ok {
+			enabled = append(enabled, k)
 		}
 	}
-	return norm
+	if len(enabled) == 0 {
+		return map[string]bool{}, nil
+	}
+	return cfg.ResolveTargets(enabled)
 }
 
 func resolveOpts(opts Options) (Options, error) {
@@ -182,7 +183,13 @@ func resolveOpts(opts Options) (Options, error) {
 	} else if err := validateScope(opts.Scope); err != nil {
 		return opts, err
 	}
-	opts.Targets = normalizeTargetFilter(opts.Targets)
+	if opts.Targets != nil {
+		targets, err := resolveTargetFilter(opts.Config, opts.Targets)
+		if err != nil {
+			return opts, err
+		}
+		opts.Targets = targets
+	}
 	return opts, nil
 }
 
@@ -210,24 +217,35 @@ func splitRawParentBase(p string) (parent, base string) {
 }
 
 func resolveOutputPath(src *sources.Source, target TargetConfig, scope Scope, cwd string, block *sources.TargetBlock) (string, error) {
-	if block.HasOutput {
-		if hasTrailingSep(block.Output) {
-			return "", fmt.Errorf("OUTPUT %q must not end with a path separator", block.Output)
-		}
-		p, err := fsutil.ExpandUser(block.Output)
+	if !block.HasOutput {
+		dir, err := OutputDir(target, scope, cwd)
 		if err != nil {
 			return "", err
 		}
-		if !filepath.IsAbs(p) {
-			p = filepath.Join(filepath.Dir(src.Path), p)
-		}
-		return p, nil
+		return filepath.Join(dir, src.Name+target.FilenameSuffix), nil
 	}
-	dir, err := OutputDir(target, scope, cwd)
+	if fsutil.IsUNCOrDevicePath(block.Output) {
+		return "", fmt.Errorf("OUTPUT %q must not be a UNC or device path", block.Output)
+	}
+	if hasTrailingSep(block.Output) {
+		return "", fmt.Errorf("OUTPUT %q must not end with a path separator", block.Output)
+	}
+	p, err := fsutil.ExpandUserRaw(block.Output)
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, src.Name+target.FilenameSuffix), nil
+	p = filepath.FromSlash(p)
+	if filepath.IsAbs(p) {
+		return p, nil
+	}
+	srcDir, rerr := fsutil.ResolvePath(filepath.Dir(src.Path))
+	if rerr != nil {
+		return "", rerr
+	}
+	if filepath.Separator == '\\' && strings.HasPrefix(p, `\`) {
+		return filepath.VolumeName(srcDir) + p, nil
+	}
+	return fsutil.JoinRaw(srcDir, p), nil
 }
 
 func targetConfinementRoot(scopeDir, outDir string) (string, error) {
@@ -319,13 +337,11 @@ func checkOutputDirective(
 
 func checkOutputPath(
 	outPath string,
-	target TargetConfig,
 	tname string,
 	cfg *Config,
 	scope Scope,
 	cwd string,
 	block *sources.TargetBlock,
-	allowCustomOutput bool,
 ) (scopeDir, problem string) {
 	scopeDir, err := ScopeRootDir(scope, cwd)
 	if err != nil {
@@ -351,9 +367,6 @@ func checkOutputPath(
 			return "", fmt.Sprintf("target %q refuses symlinked output directory: %s", tname, link)
 		}
 	}
-	if block.HasOutput {
-		return scopeDir, checkOutputDirective(outPath, target, tname, cfg, scopeDir, scope, cwd, block.Output, allowCustomOutput)
-	}
 	return scopeDir, ""
 }
 
@@ -374,6 +387,38 @@ type plannedPath struct {
 	confinementRoot string
 }
 
+func finalizeOutputPath(
+	outPath, scopeDir string,
+	target TargetConfig,
+	tname string,
+	cfg *Config,
+	scope Scope,
+	cwd string,
+	block *sources.TargetBlock,
+	allowCustomOutput bool,
+) (finalOut, confinementRoot, problem string) {
+	if !block.HasOutput {
+		croot, err := targetConfinementRoot(scopeDir, filepath.Dir(outPath))
+		if err != nil {
+			return "", "", fmt.Sprintf("%s: invalid output path: %v", tname, err)
+		}
+		return outPath, croot, ""
+	}
+	rawParent, base := splitRawParentBase(outPath)
+	if hasTrailingSep(outPath) {
+		return "", "", fmt.Sprintf("target %q OUTPUT %q must not end with a path separator", tname, block.Output)
+	}
+	resolvedParent, err := fsutil.ResolvePath(rawParent)
+	if err != nil {
+		return "", "", fmt.Sprintf("%s: invalid output path: %v", tname, err)
+	}
+	finalOut = filepath.Join(resolvedParent, base)
+	if prob := checkOutputDirective(finalOut, target, tname, cfg, scopeDir, scope, cwd, block.Output, allowCustomOutput); prob != "" {
+		return "", "", prob
+	}
+	return finalOut, scopeDir, ""
+}
+
 func planSourcePaths(src *sources.Source, srcIndex int, cfg *Config, scope Scope, cwd string, filter map[string]bool, allowCustomOutput bool) []plannedPath {
 	names := slices.Sorted(maps.Keys(src.Targets))
 	var out []plannedPath
@@ -391,31 +436,15 @@ func planSourcePaths(src *sources.Source, srcIndex int, cfg *Config, scope Scope
 			src.Errors = appendUnique(src.Errors, fmt.Sprintf("%s: invalid output path: %v", tname, err))
 			continue
 		}
-		scopeDir, problem := checkOutputPath(outPath, target, tname, cfg, scope, cwd, block, allowCustomOutput)
+		scopeDir, problem := checkOutputPath(outPath, tname, cfg, scope, cwd, block)
 		if problem != "" {
 			src.Errors = appendUnique(src.Errors, problem)
 			continue
 		}
-		rawParent, base := splitRawParentBase(outPath)
-		confinementRoot := scopeDir
-		if block.HasOutput {
-			resolvedParent, rerr := fsutil.ResolvePath(rawParent)
-			if rerr != nil {
-				src.Errors = appendUnique(src.Errors, fmt.Sprintf("%s: invalid output path: %v", tname, rerr))
-				continue
-			}
-			outPath = filepath.Join(resolvedParent, base)
-			if problem := checkOutputDirective(outPath, target, tname, cfg, scopeDir, scope, cwd, block.Output, allowCustomOutput); problem != "" {
-				src.Errors = appendUnique(src.Errors, problem)
-				continue
-			}
-		} else {
-			croot, cerr := targetConfinementRoot(scopeDir, filepath.Dir(outPath))
-			if cerr != nil {
-				src.Errors = appendUnique(src.Errors, fmt.Sprintf("%s: invalid output path: %v", tname, cerr))
-				continue
-			}
-			confinementRoot = croot
+		finalOut, confinementRoot, fprob := finalizeOutputPath(outPath, scopeDir, target, tname, cfg, scope, cwd, block, allowCustomOutput)
+		if fprob != "" {
+			src.Errors = appendUnique(src.Errors, fprob)
+			continue
 		}
 		out = append(out, plannedPath{
 			source:          src,
@@ -423,7 +452,7 @@ func planSourcePaths(src *sources.Source, srcIndex int, cfg *Config, scope Scope
 			targetName:      tname,
 			target:          target,
 			block:           block,
-			outputPath:      outPath,
+			outputPath:      finalOut,
 			confinementRoot: confinementRoot,
 		})
 	}
@@ -481,17 +510,17 @@ func collectAndPlanPaths(opts Options, requireExists bool) ([]*sources.Source, [
 	if explicit {
 		srcRoot, err = fsutil.ExpandUser(opts.SourceDir)
 		if err != nil {
-			return nil, nil, nil, []PathError{{Path: opts.SourceDir, Message: err.Error()}}
+			return nil, nil, nil, []PathError{{Path: opts.SourceDir, Message: err.Error(), Err: err}}
 		}
 	} else {
 		srcRoot, err = SourceRoot(opts.Scope, opts.CWD)
 		if err != nil {
-			return nil, nil, nil, []PathError{{Path: opts.CWD, Message: err.Error()}}
+			return nil, nil, nil, []PathError{{Path: opts.CWD, Message: err.Error(), Err: err}}
 		}
 	}
 	scopeDir, err := ScopeRootDir(opts.Scope, opts.CWD)
 	if err != nil {
-		return nil, nil, nil, []PathError{{Path: opts.CWD, Message: err.Error()}}
+		return nil, nil, nil, []PathError{{Path: opts.CWD, Message: err.Error(), Err: err}}
 	}
 	collected, partialPaths, fatalErrors := sources.Collect(scopeDir, srcRoot, explicit, opts.Config.knownSet(), requireExists)
 	var planned []plannedPath
@@ -501,52 +530,131 @@ func collectAndPlanPaths(opts Options, requireExists bool) ([]*sources.Source, [
 	return collected, partialPaths, planned, fatalErrors
 }
 
-func inspectExistingOutput(confinementRoot, path string, existing map[string]string) string {
-	content, err := fsutil.ReadRegularUTF8InScope(confinementRoot, path, false)
+type pathIndex struct {
+	exact  map[string]bool
+	folded map[string][]string
+}
+
+func newPathIndex(capacity int) *pathIndex {
+	return &pathIndex{
+		exact:  make(map[string]bool, capacity),
+		folded: make(map[string][]string, capacity),
+	}
+}
+
+func (idx *pathIndex) add(resolved string) {
+	if idx.exact[resolved] {
+		return
+	}
+	idx.exact[resolved] = true
+	key := strings.ToLower(resolved)
+	idx.folded[key] = append(idx.folded[key], resolved)
+}
+
+func (idx *pathIndex) hasFolded(resolved string) bool {
+	return len(idx.folded[strings.ToLower(resolved)]) > 0
+}
+
+func (idx *pathIndex) matchesExisting(resolved, candidate string) bool {
+	if idx.exact[resolved] {
+		return true
+	}
+	peers := idx.folded[strings.ToLower(resolved)]
+	if len(peers) == 0 {
+		return false
+	}
+	candInfo, err := os.Stat(candidate)
+	if err != nil {
+		return false
+	}
+	for _, peer := range peers {
+		if peerInfo, perr := os.Stat(peer); perr == nil && os.SameFile(candInfo, peerInfo) {
+			return true
+		}
+	}
+	return false
+}
+
+func buildInputIndex(pubSources []*Source, partialPaths []string, includePartials bool) *pathIndex {
+	capHint := len(pubSources)
+	if includePartials {
+		capHint += len(partialPaths)
+	}
+	inputs := newPathIndex(capHint)
+	for _, src := range pubSources {
+		if r, err := fsutil.ResolvePath(src.Path); err == nil {
+			inputs.add(r)
+		}
+	}
+	if includePartials {
+		for _, p := range partialPaths {
+			if r, err := fsutil.ResolvePath(p); err == nil {
+				inputs.add(r)
+			}
+		}
+	}
+	return inputs
+}
+
+func checkPlanCollisions(plans []Plan, inputs *pathIndex, inspect func(Plan) (string, error)) []PathError {
+	outputs := newPathIndex(len(plans))
+	isCaseInsensitiveOS := runtime.GOOS == "windows" || runtime.GOOS == "darwin"
+	var errs []PathError
+	for _, plan := range plans {
+		resolved, err := fsutil.ResolvePath(plan.OutputPath)
+		if err != nil {
+			errs = append(errs, PathError{Path: plan.OutputPath, Message: err.Error(), Err: err})
+			continue
+		}
+		var (
+			problem string
+			cause   error
+		)
+		switch {
+		case inputs.matchesExisting(resolved, plan.OutputPath):
+			problem = "output would overwrite a source"
+		case outputs.exact[resolved] || (isCaseInsensitiveOS && outputs.hasFolded(resolved)) || outputs.matchesExisting(resolved, plan.OutputPath):
+			problem = "multiple outputs resolve to the same path"
+		case inspect != nil:
+			problem, cause = inspect(plan)
+		}
+		outputs.add(resolved)
+		if problem != "" {
+			errs = append(errs, PathError{Path: plan.OutputPath, Message: problem, Err: cause})
+		}
+	}
+	return errs
+}
+
+func inspectExistingOutput(confinementRoot, path string, existing map[string]string) (string, error) {
+	content, err := fsutil.ReadRegularUTF8InScope(confinementRoot, path)
 	if err != nil {
 		switch {
 		case errors.Is(err, os.ErrNotExist):
-			return ""
+			return "", nil
 		case errors.Is(err, fsutil.ErrSymlink):
-			return "refusing to replace a symlink"
+			return "refusing to replace a symlink", err
 		case errors.Is(err, fsutil.ErrNonRegular):
-			return "existing output is not a regular file"
+			return "existing output is not a regular file", err
 		case errors.Is(err, fsutil.ErrInvalidUTF8):
-			return "existing output is not a readable UTF-8 file"
+			return "existing output is not a readable UTF-8 file", err
 		default:
-			return fmt.Sprintf("cannot inspect existing output: %v", err)
+			return fmt.Sprintf("cannot inspect existing output: %v", err), err
 		}
 	}
 	if !render.HasMarker(content) {
-		return "refusing to overwrite a file not generated by supagents"
+		return "refusing to overwrite a file not generated by supagents", nil
 	}
 	existing[path] = content
-	return ""
+	return "", nil
 }
 
-func validatePlans(summary *BuildSummary, inputs map[string]bool) map[string]string {
-	outputs := make(map[string]bool, len(summary.Plans))
+func validatePlans(summary *BuildSummary, inputs *pathIndex) map[string]string {
 	existing := make(map[string]string, len(summary.Plans))
-	for _, plan := range summary.Plans {
-		resolved, err := fsutil.ResolvePath(plan.OutputPath)
-		if err != nil {
-			summary.FatalErrors = append(summary.FatalErrors, PathError{Path: plan.OutputPath, Message: err.Error()})
-			continue
-		}
-		var problem string
-		switch {
-		case inputs[resolved]:
-			problem = "output would overwrite a source"
-		case outputs[resolved]:
-			problem = "multiple outputs resolve to the same path"
-		default:
-			problem = inspectExistingOutput(plan.confinementRoot, plan.OutputPath, existing)
-		}
-		outputs[resolved] = true
-		if problem != "" {
-			summary.FatalErrors = append(summary.FatalErrors, PathError{Path: plan.OutputPath, Message: problem})
-		}
-	}
+	errs := checkPlanCollisions(summary.Plans, inputs, func(plan Plan) (string, error) {
+		return inspectExistingOutput(plan.confinementRoot, plan.OutputPath, existing)
+	})
+	summary.FatalErrors = append(summary.FatalErrors, errs...)
 	return existing
 }
 
@@ -563,19 +671,7 @@ func runBuild(opts Options, requireExists bool) buildRun {
 	summary.Sources = toPublicSources(rawSources)
 	summary.Plans = renderPlans(planned, summary.Sources)
 	summary.FatalErrors = fatal
-	inputs := make(map[string]bool, len(summary.Sources)+len(partialPaths))
-	for _, src := range summary.Sources {
-		if r, err := fsutil.ResolvePath(src.Path); err == nil {
-			inputs[r] = true
-		}
-	}
-	if len(summary.FatalErrors) == 0 {
-		for _, p := range partialPaths {
-			if r, err := fsutil.ResolvePath(p); err == nil {
-				inputs[r] = true
-			}
-		}
-	}
+	inputs := buildInputIndex(summary.Sources, partialPaths, len(summary.FatalErrors) == 0)
 	existing := validatePlans(&summary, inputs)
 	if len(summary.FatalErrors) > 0 || summary.ErrorCount() > 0 || (opts.Strict && summary.WarningCount() > 0) {
 		return buildRun{summary: summary, rawSources: rawSources, partialPaths: partialPaths, planned: planned}
@@ -590,11 +686,11 @@ func runBuild(opts Options, requireExists bool) buildRun {
 			continue
 		}
 		if err := os.MkdirAll(plan.confinementRoot, 0o777); err != nil { //nolint:gosec // G301: honor process umask cleanly
-			summary.FatalErrors = append(summary.FatalErrors, PathError{Path: plan.OutputPath, Message: fmt.Sprintf("write failed: %v", err)})
+			summary.FatalErrors = append(summary.FatalErrors, PathError{Path: plan.OutputPath, Message: fmt.Sprintf("write failed: %v", err), Err: err})
 			break
 		}
 		if _, err := fsutil.AtomicWriteInScope(plan.confinementRoot, plan.OutputPath, plan.Rendered, false, checkOwnedContent); err != nil {
-			summary.FatalErrors = append(summary.FatalErrors, PathError{Path: plan.OutputPath, Message: fmt.Sprintf("write failed: %v", err)})
+			summary.FatalErrors = append(summary.FatalErrors, PathError{Path: plan.OutputPath, Message: fmt.Sprintf("write failed: %v", err), Err: err})
 			break
 		}
 		summary.Written = append(summary.Written, plan.OutputPath)
@@ -606,7 +702,7 @@ func runBuild(opts Options, requireExists bool) buildRun {
 func Build(opts Options) BuildSummary {
 	resolved, err := resolveOpts(opts)
 	if err != nil {
-		return BuildSummary{FatalErrors: []PathError{{Path: "", Message: err.Error()}}}
+		return BuildSummary{FatalErrors: []PathError{{Path: "", Message: err.Error(), Err: err}}}
 	}
 	return runBuild(resolved, false).summary
 }
@@ -615,7 +711,7 @@ func Build(opts Options) BuildSummary {
 func Check(opts Options) BuildSummary {
 	resolved, err := resolveOpts(opts)
 	if err != nil {
-		return BuildSummary{FatalErrors: []PathError{{Path: "", Message: err.Error()}}}
+		return BuildSummary{FatalErrors: []PathError{{Path: "", Message: err.Error(), Err: err}}}
 	}
 	resolved.DryRun = true
 	resolved.Strict = false
@@ -640,7 +736,7 @@ func Check(opts Options) BuildSummary {
 func List(opts Options) ListResult {
 	resolved, err := resolveOpts(opts)
 	if err != nil {
-		return ListResult{FatalErrors: []PathError{{Path: "", Message: err.Error()}}}
+		return ListResult{FatalErrors: []PathError{{Path: "", Message: err.Error(), Err: err}}}
 	}
 	rawSources, _, planned, fatal := collectAndPlanPaths(resolved, false)
 	pubSources := toPublicSources(rawSources)

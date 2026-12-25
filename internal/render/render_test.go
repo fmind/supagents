@@ -212,7 +212,7 @@ func TestOutputDiff(t *testing.T) {
 	if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	diff, err := render.OutputDiff(path, "new\n")
+	diff, err := render.OutputDiffInScope("", path, "new\n", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +220,7 @@ func TestOutputDiff(t *testing.T) {
 		t.Fatalf("unexpected diff:\n%s", diff)
 	}
 
-	addDiff, err := render.OutputDiff(filepath.Join(dir, "missing.md"), "line\n")
+	addDiff, err := render.OutputDiffInScope("", filepath.Join(dir, "missing.md"), "line\n", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +228,7 @@ func TestOutputDiff(t *testing.T) {
 		t.Fatalf("unexpected add diff:\n%s", addDiff)
 	}
 
-	delDiff, err := render.OutputDiff(path, "")
+	delDiff, err := render.OutputDiffInScope("", path, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
