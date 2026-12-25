@@ -20,25 +20,25 @@ func rejectExtraArgs(c *cli.Command) error {
 	return nil
 }
 
-func firstBuildError(summary supagents.BuildSummary) string {
+func firstBuildError(summary supagents.BuildSummary) (codeMsg, displayMsg string, err error) {
 	if len(summary.FatalErrors) > 0 {
 		pe := summary.FatalErrors[0]
 		if pe.Path != "" {
-			return pe.Path + ": " + pe.Message
+			return pe.Message, pe.Path + ": " + pe.Message, pe.Err
 		}
-		return pe.Message
+		return pe.Message, pe.Message, pe.Err
 	}
 	for _, src := range summary.Sources {
 		if len(src.Errors) > 0 {
-			return src.Path + ": " + src.Errors[0]
+			return src.Errors[0], src.Path + ": " + src.Errors[0], nil
 		}
 	}
 	for _, src := range summary.Sources {
 		if len(src.Warnings) > 0 {
-			return src.Path + ": " + src.Warnings[0]
+			return src.Warnings[0], src.Path + ": " + src.Warnings[0], nil
 		}
 	}
-	return "command failed"
+	return "command failed", "command failed", nil
 }
 
 func collectDiffs(ctx *runContext, summary *supagents.BuildSummary) (map[string]string, []string) {
@@ -96,13 +96,13 @@ func runBuildOrCheck(goCtx context.Context, ctx *runContext, dryRun, isCheck, wa
 	if !ctx.asJSON {
 		printSourceIssues(ctx.stderr, summary.Sources, ctx.color)
 		for _, pe := range summary.FatalErrors {
-			writeErr(ctx.stderr, fmt.Sprintf("%s %s: %s", style("ERROR", "red", ctx.stderr, ctx.color), ttyText(ctx.stderr, pe.Path, ctx.color), ttyText(ctx.stderr, pe.Message, ctx.color)))
+			printPathError(ctx.stderr, pe, ctx.color)
 		}
 	}
 	if len(summary.FatalErrors) > 0 && (noWrite || len(summary.Written) == 0) {
 		if ctx.asJSON {
-			msg := firstBuildError(summary)
-			return cliError{code: classifyErrorCode(msg), exitCode: exitFail, msg: msg}
+			codeMsg, displayMsg, errCause := firstBuildError(summary)
+			return cliError{code: classifyErrorCode(errCause, codeMsg), exitCode: exitFail, msg: displayMsg}
 		}
 		return cli.Exit("", exitFail)
 	}
@@ -139,8 +139,8 @@ func emitBuildResult(
 ) error {
 	if ctx.asJSON {
 		if len(summary.FatalErrors) > 0 && (noWrite || len(summary.Written) == 0) {
-			msg := firstBuildError(summary)
-			return cliError{code: classifyErrorCode(msg), exitCode: exitFail, msg: msg}
+			codeMsg, displayMsg, errCause := firstBuildError(summary)
+			return cliError{code: classifyErrorCode(errCause, codeMsg), exitCode: exitFail, msg: displayMsg}
 		}
 		payload := buildJSONPayload(summary, failed, isCheck, ctx.scope, ctx.effectiveSourceDir, noWrite, wantDiff, diffsMap)
 		return emitJSON(ctx.stdout, payload)
@@ -203,7 +203,7 @@ func checkCommand(stdin io.Reader, stdout, stderr io.Writer, onUsage cli.OnUsage
 }
 
 func confirmAutoGlobalClean(goCtx context.Context, ctx *runContext, orphans []string, noInput bool) (bool, error) {
-	if noInput || !isFileTTY(ctx.stdin) {
+	if noInput || ctx.asJSON || !isFileTTY(ctx.stdin) {
 		msg := fmt.Sprintf("refusing to remove %d global orphan(s) under auto-detected global scope without --global or --yes", len(orphans))
 		hint := "Preview with 'supagents clean --global --dry-run'."
 		if ctx.asJSON {
@@ -228,9 +228,6 @@ func confirmAutoGlobalClean(goCtx context.Context, ctx *runContext, orphans []st
 	case answer := <-answerCh:
 		trimmed := strings.ToLower(strings.TrimSpace(answer))
 		if trimmed != "y" && trimmed != "yes" {
-			if ctx.asJSON {
-				return false, cliError{code: "conflict", exitCode: exitFail, msg: "global cleanup aborted by user"}
-			}
 			writeErr(ctx.stderr, "Aborted.")
 			return false, nil
 		}
@@ -238,11 +235,11 @@ func confirmAutoGlobalClean(goCtx context.Context, ctx *runContext, orphans []st
 	}
 }
 
-func emitCleanOutput(ctx *runContext, processed []string, cleanErrs []jsonIssue, dryRun bool) error {
+func emitCleanOutput(ctx *runContext, processed []string, cleanErrs []jsonIssue, firstErr error, dryRun bool) error {
 	failed := len(cleanErrs) > 0
 	if ctx.asJSON {
 		if failed && len(processed) == 0 {
-			return cliError{code: classifyErrorCode(cleanErrs[0].Message), exitCode: exitFail, msg: cleanErrs[0].Source + ": " + cleanErrs[0].Message}
+			return cliError{code: classifyErrorCode(firstErr, cleanErrs[0].Message), exitCode: exitFail, msg: cleanErrs[0].Source + ": " + cleanErrs[0].Message}
 		}
 		payload := struct {
 			OK        bool        `json:"ok"`
@@ -281,37 +278,39 @@ func emitCleanOutput(ctx *runContext, processed []string, cleanErrs []jsonIssue,
 	return nil
 }
 
-func firstCleanBlocker(plan supagents.CleanPlan) string {
+func firstCleanBlocker(plan supagents.CleanPlan) (code, displayMsg string) {
 	if len(plan.FatalErrors) > 0 {
 		pe := plan.FatalErrors[0]
+		msg := pe.Message
 		if pe.Path != "" {
-			return pe.Path + ": " + pe.Message
+			msg = pe.Path + ": " + pe.Message
 		}
-		return pe.Message
+		return classifyErrorCode(pe.Err, pe.Message), msg
 	}
 	for _, src := range plan.Sources {
 		if len(src.Errors) > 0 {
-			return src.Path + ": " + src.Errors[0]
+			return "conflict", src.Path + ": " + src.Errors[0]
 		}
 		if len(src.Warnings) > 0 {
-			return src.Path + ": " + src.Warnings[0]
+			return "conflict", src.Path + ": " + src.Warnings[0]
 		}
 	}
-	return "cannot clean while sources have errors or warnings"
+	return "conflict", "cannot clean while sources have errors or warnings"
 }
 
 func reportCleanBlockers(ctx *runContext, plan supagents.CleanPlan) error {
 	if ctx.asJSON {
+		code, msg := firstCleanBlocker(plan)
 		return cliError{
-			code:     "conflict",
+			code:     code,
 			exitCode: exitFail,
-			msg:      firstCleanBlocker(plan),
+			msg:      msg,
 			hint:     "Run 'supagents check --strict' to inspect and resolve issues.",
 		}
 	}
 	printSourceIssues(ctx.stderr, plan.Sources, ctx.color)
 	for _, pe := range plan.FatalErrors {
-		writeErr(ctx.stderr, fmt.Sprintf("%s %s: %s", style("ERROR", "red", ctx.stderr, ctx.color), ttyText(ctx.stderr, pe.Path, ctx.color), ttyText(ctx.stderr, pe.Message, ctx.color)))
+		printPathError(ctx.stderr, pe, ctx.color)
 	}
 	writeErr(ctx.stderr, style("ERROR", "red", ctx.stderr, ctx.color)+": cannot clean while sources have errors or warnings. Run 'supagents check --strict' to inspect and resolve issues.")
 	return cli.Exit("", exitFail)
@@ -343,6 +342,7 @@ func runClean(goCtx context.Context, ctx *runContext, dryRun, yes, noInput bool)
 	}
 	processed := make([]string, 0, len(plan.Orphans))
 	var cleanErrs []jsonIssue
+	var firstErr error
 	for _, p := range plan.Orphans {
 		if err := goCtx.Err(); err != nil {
 			return err
@@ -352,13 +352,14 @@ func runClean(goCtx context.Context, ctx *runContext, dryRun, yes, noInput bool)
 				if !ctx.asJSON {
 					writeErr(ctx.stderr, fmt.Sprintf("%s %s: %s", style("ERROR", "red", ctx.stderr, ctx.color), ttyText(ctx.stderr, p, ctx.color), ttyText(ctx.stderr, err.Error(), ctx.color)))
 				}
+				firstErr = err
 				cleanErrs = append(cleanErrs, jsonIssue{Source: p, Message: err.Error()})
 				break
 			}
 		}
 		processed = append(processed, p)
 	}
-	if err := emitCleanOutput(ctx, processed, cleanErrs, dryRun); err != nil {
+	if err := emitCleanOutput(ctx, processed, cleanErrs, firstErr, dryRun); err != nil {
 		return err
 	}
 	if len(cleanErrs) > 0 {
@@ -431,7 +432,7 @@ func initCommand(stdin io.Reader, stdout, stderr io.Writer, onUsage cli.OnUsageE
 				DryRun:    dryRun,
 			})
 			if res.Err != nil {
-				return cliError{code: classifyErrorCode(res.Err.Error()), exitCode: exitFail, msg: res.Err.Error()}
+				return cliError{code: classifyErrorCode(res.Err, res.Err.Error()), exitCode: exitFail, msg: res.Err.Error()}
 			}
 			if ctx.asJSON {
 				payload := struct {
@@ -530,27 +531,28 @@ func runList(goCtx context.Context, ctx *runContext) error {
 			if pe.Path != "" {
 				msg = pe.Path + ": " + msg
 			}
-			return cliError{code: classifyErrorCode(msg), exitCode: exitFail, msg: msg}
+			return cliError{code: classifyErrorCode(pe.Err, pe.Message), exitCode: exitFail, msg: msg}
 		}
 		for _, pe := range res.FatalErrors {
-			writeErr(ctx.stderr, fmt.Sprintf("%s %s: %s", style("ERROR", "red", ctx.stderr, ctx.color), ttyText(ctx.stderr, pe.Path, ctx.color), ttyText(ctx.stderr, pe.Message, ctx.color)))
+			printPathError(ctx.stderr, pe, ctx.color)
 		}
 		return cli.Exit("", exitFail)
 	}
 	if !ctx.asJSON {
 		printSourceIssues(ctx.stderr, res.Sources, ctx.color)
 	}
-	var firstSrcErr string
+	var firstSrcCodeMsg, firstSrcDisplay string
 	for _, src := range res.Sources {
 		if len(src.Errors) > 0 {
-			firstSrcErr = src.Path + ": " + src.Errors[0]
+			firstSrcCodeMsg = src.Errors[0]
+			firstSrcDisplay = src.Path + ": " + src.Errors[0]
 			break
 		}
 	}
-	if firstSrcErr != "" && ctx.asJSON {
-		return cliError{code: classifyErrorCode(firstSrcErr), exitCode: exitFail, msg: firstSrcErr}
+	if firstSrcDisplay != "" && ctx.asJSON {
+		return cliError{code: classifyErrorCode(nil, firstSrcCodeMsg), exitCode: exitFail, msg: firstSrcDisplay}
 	}
-	hasErrors := firstSrcErr != ""
+	hasErrors := firstSrcDisplay != ""
 	if err := emitListOutput(ctx, res.Plans, hasErrors); err != nil {
 		return err
 	}

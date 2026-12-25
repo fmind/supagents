@@ -190,6 +190,14 @@ func writeTable(w io.Writer, headers []string, rows [][]string, toneFn func(row,
 	return writeOut(w, b.String())
 }
 
+func printPathError(stderr io.Writer, pe supagents.PathError, cc colorConfig) {
+	if pe.Path == "" {
+		writeErr(stderr, fmt.Sprintf("%s: %s", style("ERROR", "red", stderr, cc), ttyText(stderr, pe.Message, cc)))
+		return
+	}
+	writeErr(stderr, fmt.Sprintf("%s %s: %s", style("ERROR", "red", stderr, cc), ttyText(stderr, pe.Path, cc), ttyText(stderr, pe.Message, cc)))
+}
+
 func printSourceIssues(stderr io.Writer, sources []*supagents.Source, cc colorConfig) {
 	for _, src := range sources {
 		for _, msg := range src.Warnings {
@@ -294,19 +302,7 @@ func buildJSONPayload(
 // SanitizeTTYText escapes C0/C1 control characters (including \r, \n, \t, and ESC),
 // Unicode line separators, and bidi spoofing runes so untrusted text cannot spoof terminal output.
 func SanitizeTTYText(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		switch {
-		case r == 0x1b:
-			b.WriteString(`\x1b`)
-		case fsutil.IsControlRune(r):
-			_, _ = fmt.Fprintf(&b, `\u%04X`, r)
-		default:
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
+	return fsutil.EscapeControlRunes(s, nil, 0)
 }
 
 func ttyText(w io.Writer, s string, cc colorConfig) string {
@@ -319,21 +315,7 @@ func ttyText(w io.Writer, s string, cc colorConfig) string {
 // SanitizeDiffForTTY escapes C0/C1 control characters (other than \n and \t),
 // Unicode line separators, and bidi spoofing runes so untrusted diffs cannot spoof terminal output.
 func SanitizeDiffForTTY(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		switch {
-		case r == '\n' || r == '\t':
-			b.WriteRune(r)
-		case r == 0x1b:
-			b.WriteString(`\x1b`)
-		case fsutil.IsControlRune(r):
-			_, _ = fmt.Fprintf(&b, `\u%04X`, r)
-		default:
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
+	return fsutil.EscapeControlRunes(s, func(r rune) bool { return r == '\n' || r == '\t' }, 0)
 }
 
 func renderBuildSummary(stdout io.Writer, summary supagents.BuildSummary, diffs []string, noWrite, verbose bool, cc colorConfig) error {
