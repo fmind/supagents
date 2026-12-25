@@ -48,6 +48,14 @@ archives:
           group: root
           mode: 0o644
           mtime: "{{ .CommitDate }}"
+      - src: tmp/completions/*
+        dst: completions
+        strip_parent: true
+        info:
+          owner: root
+          group: root
+          mode: 0o644
+          mtime: "{{ .CommitDate }}"
 checksum:
   name_template: checksums.txt
 nfpms:
@@ -111,6 +119,10 @@ homebrew_casks:
   - name: supagents
     binaries:
       - supagents
+    completions:
+      bash: completions/supagents.bash
+      zsh: completions/supagents.zsh
+      fish: completions/supagents.fish
     repository:
       owner: fmind
       name: homebrew-tap
