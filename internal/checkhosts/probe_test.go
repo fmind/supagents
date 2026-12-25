@@ -90,10 +90,10 @@ func TestProbeWithStubExecutables(t *testing.T) {
 			"exit 1\n",
 		"@echo off\r\nif \"%1\"==\"--version\" (echo agy 1.0.0 & exit /b 0)\r\nif exist \"%USERPROFILE%\\.gemini\\config\\agents\\supagents-compatibility-reviewer.md\" (echo supagents-compatibility-reviewer & exit /b 0)\r\nexit /b 1\r\n",
 	)
-	// CLAUDE: version-only host, verifies secret env vars are scrubbed and control chars escaped.
+	// CLAUDE: version-only host, verifies secret env vars are scrubbed, CRLF \r is stripped, and control chars escaped.
 	writeHostStub(t, binDir, "claude",
 		"if [ -n \"$ANTHROPIC_API_KEY\" ] || [ -n \"$GH_TOKEN\" ]; then echo \"leaked\"; exit 2; fi\n"+
-			"printf 'claude 2.0.0 \\033[31m\\n'\n",
+			"printf 'claude 2.0.0 \\033[31m\\r\\nsecond line\\r\\n'\n",
 		"@echo off\r\nif defined ANTHROPIC_API_KEY exit /b 2\r\nif defined GH_TOKEN exit /b 2\r\necho claude 2.0.0\r\n",
 	)
 	// GROK: discovery passes.
@@ -140,7 +140,7 @@ func TestProbeWithStubExecutables(t *testing.T) {
 	if recs["AGY"].Version != "agy 1.0.0" || recs["AGY"].Discovery != "passed" || recs["AGY"].Scope != "global" {
 		t.Fatalf("unexpected AGY record: %+v", recs["AGY"])
 	}
-	if !strings.HasPrefix(recs["CLAUDE"].Version, "claude 2.0.0") || strings.Contains(recs["CLAUDE"].Version, "\x1b") || recs["CLAUDE"].Discovery != "not tested" {
+	if !strings.HasPrefix(recs["CLAUDE"].Version, "claude 2.0.0") || strings.Contains(recs["CLAUDE"].Version, "\x1b") || strings.Contains(recs["CLAUDE"].Version, `\u000D`) || recs["CLAUDE"].Discovery != "not tested" {
 		t.Fatalf("unexpected CLAUDE record: %+v", recs["CLAUDE"])
 	}
 	if recs["GROK"].Discovery != "passed" {

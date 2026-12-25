@@ -2,9 +2,14 @@ package checkhosts
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/google/go-cmp/cmp"
+
+	supagents "github.com/fmind/supagents/v4"
 )
 
 func TestFormatProbeErrorRuneSafe(t *testing.T) {
@@ -87,5 +92,18 @@ func TestIsUnconfiguredMiseShimAndFormatProbeError(t *testing.T) {
 	}
 	if got := formatProbeError(true, errors.New("ignored")); got != "timeout" {
 		t.Fatalf("formatProbeError(timeout) = %q, want timeout", got)
+	}
+}
+
+func TestHostsParityWithDefaultTargets(t *testing.T) {
+	t.Parallel()
+	got := make([]string, 0, len(hosts))
+	for _, h := range hosts {
+		got = append(got, h.Target)
+	}
+	slices.Sort(got)
+	want := supagents.DefaultConfig().TargetNames()
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Fatalf("checkhosts hosts mismatch vs DefaultConfig (-want +got):\n%s", diff)
 	}
 }

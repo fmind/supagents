@@ -210,23 +210,7 @@ func formatProbeError(timedOut bool, err error) string {
 }
 
 func sanitizeVersion(raw string) string {
-	var b strings.Builder
-	count := 0
-	for _, r := range raw {
-		if count >= maxVersionRunes {
-			break
-		}
-		switch {
-		case r == 0x1b:
-			b.WriteString(`\x1b`)
-		case fsutil.IsControlRune(r):
-			_, _ = fmt.Fprintf(&b, `\u%04X`, r)
-		default:
-			b.WriteRune(r)
-		}
-		count++
-	}
-	return b.String()
+	return fsutil.EscapeControlRunes(raw, nil, maxVersionRunes)
 }
 
 func envLookup(base []string, name string) string {
@@ -291,7 +275,7 @@ func probeHost(ctx context.Context, spec hostSpec, cmdPath, project string, env 
 	}
 	lines := strings.Split(strings.TrimSpace(verOut), "\n")
 	if len(lines) > 0 && lines[0] != "" {
-		rec.Version = sanitizeVersion(lines[0])
+		rec.Version = sanitizeVersion(strings.TrimRight(lines[0], "\r"))
 	}
 	if len(spec.Discovery) == 0 {
 		return true
@@ -316,6 +300,7 @@ func runBounded(parent context.Context, bin string, args []string, dir string, e
 	ctx, cancel := context.WithTimeout(parent, probeTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...) //nolint:gosec // G204: fixed host binary list
+	cmd.WaitDelay = 2 * time.Second
 	cmd.Dir = dir
 	cmd.Env = env
 	stdout := &limitedBuffer{limit: maxProbeOutputBytes}
