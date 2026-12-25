@@ -44,6 +44,9 @@ const (
 	defaultBodyKey    = "developer_instructions"
 )
 
+// ErrUnknownTarget reports one or more target names not defined in a Config.
+var ErrUnknownTarget = errors.New("unknown target")
+
 // ConfigError reports an invalid or unreadable supagents configuration file.
 type ConfigError struct {
 	Message string
@@ -346,22 +349,30 @@ func (c *Config) TargetNames() []string {
 	return slices.Sorted(maps.Keys(c.targets))
 }
 
-func (c *Config) resolveTargets(raw []string) (map[string]bool, error) {
-	targets := make(map[string]bool, len(raw))
+// ValidateTargets verifies that every target name in raw exists in c (case-insensitive).
+// Unknown target names are returned wrapped with ErrUnknownTarget.
+func (c *Config) ValidateTargets(raw []string) error {
 	var unknown []string
 	for _, t := range raw {
 		upper := strings.ToUpper(t)
-		if _, ok := c.Target(upper); !ok {
-			if !slices.Contains(unknown, upper) {
-				unknown = append(unknown, upper)
-			}
-			continue
+		if _, ok := c.Target(upper); !ok && !slices.Contains(unknown, upper) {
+			unknown = append(unknown, upper)
 		}
-		targets[upper] = true
 	}
 	if len(unknown) > 0 {
 		slices.Sort(unknown)
-		return nil, fmt.Errorf("unknown target(s): %s. Known: %s", strings.Join(unknown, ", "), strings.Join(c.TargetNames(), ", "))
+		return fmt.Errorf("%w(s): %s. Known: %s", ErrUnknownTarget, strings.Join(unknown, ", "), strings.Join(c.TargetNames(), ", "))
+	}
+	return nil
+}
+
+func (c *Config) resolveTargets(raw []string) (map[string]bool, error) {
+	if err := c.ValidateTargets(raw); err != nil {
+		return nil, err
+	}
+	targets := make(map[string]bool, len(raw))
+	for _, t := range raw {
+		targets[strings.ToUpper(t)] = true
 	}
 	return targets, nil
 }

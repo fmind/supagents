@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 
@@ -517,30 +516,6 @@ func resolveScope(c *cli.Command, cwd string) (supagents.Scope, bool, error) {
 	return supagents.DetectScope(cwd), false, nil
 }
 
-func validateTargetFlags(cfg *supagents.Config, raw []string) ([]string, error) {
-	out := make([]string, 0, len(raw))
-	seen := make(map[string]bool, len(raw))
-	var unknown []string
-	for _, t := range raw {
-		upper := strings.ToUpper(t)
-		if _, ok := cfg.Target(upper); !ok {
-			if !slices.Contains(unknown, upper) {
-				unknown = append(unknown, upper)
-			}
-			continue
-		}
-		if !seen[upper] {
-			seen[upper] = true
-			out = append(out, upper)
-		}
-	}
-	if len(unknown) > 0 {
-		slices.Sort(unknown)
-		return nil, fmt.Errorf("unknown target(s): %s. Known: %s", strings.Join(unknown, ", "), strings.Join(cfg.TargetNames(), ", "))
-	}
-	return out, nil
-}
-
 func prepare(c *cli.Command, stdin io.Reader, stdout, stderr io.Writer) (*runContext, error) {
 	rawCfg, err := validatePathFlag(c, "config")
 	if err != nil {
@@ -571,10 +546,10 @@ func prepare(c *cli.Command, stdin io.Reader, stdout, stderr io.Writer) (*runCon
 	}
 	var targets []string
 	if rawTargets := c.StringSlice("target"); len(rawTargets) > 0 {
-		targets, err = validateTargetFlags(cfg, rawTargets)
-		if err != nil {
+		if err := cfg.ValidateTargets(rawTargets); err != nil {
 			return nil, cli.Exit(err, exitUsage)
 		}
+		targets = rawTargets
 	}
 	effectiveDir := resolvedSrc
 	if effectiveDir == "" {

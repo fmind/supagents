@@ -1,6 +1,7 @@
 package supagents_test
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -286,5 +287,84 @@ func TestInvalidScopeAndTargetNameFailClosed(t *testing.T) {
 		}); err == nil {
 			t.Errorf("NewConfig(%q) should fail", badName)
 		}
+	}
+}
+
+func TestTargetConfigValidateAndNewConfigRejectInvalidFields(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		tc   supagents.TargetConfig
+		want string
+	}{
+		{"suffix_slash", supagents.TargetConfig{GlobalPath: "~/.x", ProjectPath: ".x", FilenameSuffix: "/bad"}, "filename_suffix"},
+		{"suffix_no_dot", supagents.TargetConfig{GlobalPath: "~/.x", ProjectPath: ".x", FilenameSuffix: "md"}, "filename_suffix"},
+		{"suffix_dot", supagents.TargetConfig{GlobalPath: "~/.x", ProjectPath: ".x", FilenameSuffix: "."}, "filename_suffix"},
+		{"suffix_dotdot", supagents.TargetConfig{GlobalPath: "~/.x", ProjectPath: ".x", FilenameSuffix: ".."}, "filename_suffix"},
+		{"suffix_glob", supagents.TargetConfig{GlobalPath: "~/.x", ProjectPath: ".x", FilenameSuffix: ".a*b"}, "filename_suffix"},
+		{"suffix_escape", supagents.TargetConfig{GlobalPath: "~/.x", ProjectPath: ".x", FilenameSuffix: ".md\x1b"}, "filename_suffix"},
+		{"suffix_nul", supagents.TargetConfig{GlobalPath: "~/.x", ProjectPath: ".x", FilenameSuffix: ".a\x00b"}, "filename_suffix"},
+		{"format_xml", supagents.TargetConfig{GlobalPath: "~/.x", ProjectPath: ".x", Format: "xml"}, "format"},
+		{"format_json", supagents.TargetConfig{GlobalPath: "~/.x", ProjectPath: ".x", Format: "json"}, "format"},
+		{"body_key_spaces", supagents.TargetConfig{GlobalPath: "~/.x", ProjectPath: ".x", BodyKey: "   "}, "body_key"},
+		{"body_key_newline", supagents.TargetConfig{GlobalPath: "~/.x", ProjectPath: ".x", BodyKey: "body\nkey"}, "body_key"},
+		{"body_key_escape", supagents.TargetConfig{GlobalPath: "~/.x", ProjectPath: ".x", BodyKey: "key\x1b"}, "body_key"},
+		{"global_spaces", supagents.TargetConfig{GlobalPath: "   ", ProjectPath: ".x"}, "global_path"},
+		{"global_escape", supagents.TargetConfig{GlobalPath: "~/.x\x1b", ProjectPath: ".x"}, "global_path"},
+		{"global_nul", supagents.TargetConfig{GlobalPath: "~/.x\x00", ProjectPath: ".x"}, "global_path"},
+		{"project_spaces", supagents.TargetConfig{GlobalPath: "~/.x", ProjectPath: "   "}, "project_path"},
+		{"project_escape", supagents.TargetConfig{GlobalPath: "~/.x", ProjectPath: ".a\x1b"}, "project_path"},
+		{"project_nul", supagents.TargetConfig{GlobalPath: "~/.x", ProjectPath: ".a\x00"}, "project_path"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if err := tc.tc.Validate(); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("Validate() err = %v, want substring %q", err, tc.want)
+			}
+			_, err := supagents.NewConfig(map[string]supagents.TargetConfig{"CUSTOM": tc.tc})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("NewConfig() err = %v, want substring %q", err, tc.want)
+			}
+			if _, ok := errors.AsType[*supagents.ConfigError](err); !ok {
+				t.Errorf("NewConfig() err type = %T, want *supagents.ConfigError", err)
+			}
+		})
+	}
+}
+
+func TestConfigValidateTargetsAndErrUnknownTarget(t *testing.T) {
+	t.Parallel()
+	cfg := supagents.DefaultConfig()
+	if err := cfg.ValidateTargets(nil); err != nil {
+		t.Fatalf("ValidateTargets(nil) = %v, want nil", err)
+	}
+	if err := cfg.ValidateTargets([]string{"claude", "CODEX", "CLAUDE"}); err != nil {
+		t.Fatalf("ValidateTargets(valid) = %v, want nil", err)
+	}
+	err := cfg.ValidateTargets([]string{"typo", "claude", "alpha", "TYPO"})
+	if !errors.Is(err, supagents.ErrUnknownTarget) {
+		t.Fatalf("ValidateTargets(unknown) err = %v, want errors.Is ErrUnknownTarget", err)
+	}
+	if !strings.Contains(err.Error(), "unknown target(s): ALPHA, TYPO. Known:") {
+		t.Fatalf("ValidateTargets(unknown) err = %q, unexpected message", err.Error())
+	}
+
+	cwd := t.TempDir()
+	unknown := []string{"NO_SUCH_TARGET"}
+	if _, err := supagents.Build(supagents.BuildOptions{Scope: supagents.ScopeProject, Config: cfg, CWD: cwd, Targets: unknown}); !errors.Is(err, supagents.ErrUnknownTarget) {
+		t.Errorf("Build err = %v, want ErrUnknownTarget", err)
+	}
+	if _, err := supagents.Check(supagents.Options{Scope: supagents.ScopeProject, Config: cfg, CWD: cwd, Targets: unknown}); !errors.Is(err, supagents.ErrUnknownTarget) {
+		t.Errorf("Check err = %v, want ErrUnknownTarget", err)
+	}
+	if _, err := supagents.List(supagents.Options{Scope: supagents.ScopeProject, Config: cfg, CWD: cwd, Targets: unknown}); !errors.Is(err, supagents.ErrUnknownTarget) {
+		t.Errorf("List err = %v, want ErrUnknownTarget", err)
+	}
+	if _, err := supagents.PlanClean(supagents.Options{Scope: supagents.ScopeProject, Config: cfg, CWD: cwd, Targets: unknown}); !errors.Is(err, supagents.ErrUnknownTarget) {
+		t.Errorf("PlanClean err = %v, want ErrUnknownTarget", err)
+	}
+	if _, err := supagents.InitSource(supagents.InitOptions{Stem: "reviewer", Scope: supagents.ScopeProject, Config: cfg, CWD: cwd, Targets: unknown}); !errors.Is(err, supagents.ErrUnknownTarget) {
+		t.Errorf("InitSource err = %v, want ErrUnknownTarget", err)
 	}
 }
