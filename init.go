@@ -9,24 +9,24 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/fmind/supagents/v4/internal/frontmatter"
-	"github.com/fmind/supagents/v4/internal/fsutil"
+	"github.com/fmind/supagents/v5/internal/frontmatter"
+	"github.com/fmind/supagents/v5/internal/fsutil"
 )
 
-// InitResult summarizes a source scaffolding attempt.
+// InitResult summarizes a created or previewed source file.
 type InitResult struct {
 	Path    string
 	Targets []string
-	Err     error
 }
 
 // InitOptions configures InitSource.
+// Empty or nil Targets scaffolds all configured targets.
 type InitOptions struct {
 	Stem      string
 	Scope     Scope
 	Config    *Config
 	CWD       string
-	Targets   map[string]bool
+	Targets   []string
 	SourceDir string
 	Force     bool
 	DryRun    bool
@@ -42,33 +42,33 @@ func ValidateSourceName(name string) (string, error) {
 }
 
 // InitSource validates and scaffolds a new source Markdown file.
-func InitSource(opts InitOptions) InitResult {
+func InitSource(opts InitOptions) (InitResult, error) {
 	stem, err := ValidateSourceName(opts.Stem)
 	if err != nil {
-		return InitResult{Path: strings.TrimSuffix(opts.Stem, ".md") + ".md", Err: err}
+		return InitResult{}, err
 	}
 	resolved, err := resolveOpts(Options{
 		Scope:   opts.Scope,
 		Config:  opts.Config,
 		CWD:     opts.CWD,
 		Targets: opts.Targets,
-	})
+	}, opts.DryRun, false)
 	if err != nil {
-		return InitResult{Path: stem + ".md", Err: err}
+		return InitResult{}, err
 	}
 	var selected []string
-	if resolved.Targets == nil {
-		selected = resolved.Config.TargetNames()
+	if resolved.targets == nil {
+		selected = resolved.config.TargetNames()
 	} else {
-		selected = slices.Sorted(maps.Keys(resolved.Targets))
+		selected = slices.Sorted(maps.Keys(resolved.targets))
 	}
-	effectiveDir, scopeDir, err := resolveInitDir(resolved.Scope, resolved.CWD, opts.SourceDir)
+	effectiveDir, scopeDir, err := resolveInitDir(resolved.scope, resolved.cwd, opts.SourceDir)
 	if err != nil {
-		return InitResult{Path: stem + ".md", Targets: selected, Err: fmt.Errorf("cannot resolve source directory: %w", err)}
+		return InitResult{}, fmt.Errorf("cannot resolve source directory: %w", err)
 	}
 	targetPath := filepath.Join(effectiveDir, stem+".md")
 	if err := validateInitTarget(targetPath, opts.Force, scopeDir); err != nil {
-		return InitResult{Path: targetPath, Targets: selected, Err: err}
+		return InitResult{}, err
 	}
 
 	fm := frontmatter.NewMapping()
@@ -79,7 +79,7 @@ func InitSource(opts InitOptions) InitResult {
 	}
 	dumped, err := frontmatter.DumpYAML(fm)
 	if err != nil {
-		return InitResult{Path: targetPath, Targets: selected, Err: err}
+		return InitResult{}, err
 	}
 	title := titleCaseStem(stem)
 	content := fmt.Sprintf("---\n%s---\n\n# %s\n\nYou are the specialized %s agent. TODO — describe persona and capabilities.\n", dumped, title, stem)
@@ -91,10 +91,10 @@ func InitSource(opts InitOptions) InitResult {
 			return nil
 		}
 		if _, err := fsutil.AtomicWriteInScope(scopeDir, targetPath, content, opts.Force, checkExisting); err != nil {
-			return InitResult{Path: targetPath, Targets: selected, Err: fmt.Errorf("could not initialize %s: %w", targetPath, err)}
+			return InitResult{}, fmt.Errorf("could not initialize %s: %w", targetPath, err)
 		}
 	}
-	return InitResult{Path: targetPath, Targets: selected}
+	return InitResult{Path: targetPath, Targets: selected}, nil
 }
 
 func resolveInitDir(scope Scope, cwd, sourceDir string) (absDir, scopeDir string, err error) {
@@ -117,7 +117,7 @@ func resolveInitDir(scope Scope, cwd, sourceDir string) (absDir, scopeDir string
 	if err != nil {
 		return "", "", err
 	}
-	scopeDir, err = ScopeRootDir(scope, cwd)
+	scopeDir, err = scopeRootDir(scope, cwd)
 	if err != nil {
 		return "", "", err
 	}

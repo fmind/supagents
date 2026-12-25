@@ -9,7 +9,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	supagents "github.com/fmind/supagents/v4"
+	supagents "github.com/fmind/supagents/v5"
 )
 
 func TestFormatProbeErrorRuneSafe(t *testing.T) {

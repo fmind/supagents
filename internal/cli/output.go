@@ -13,8 +13,8 @@ import (
 
 	"golang.org/x/term"
 
-	supagents "github.com/fmind/supagents/v4"
-	"github.com/fmind/supagents/v4/internal/fsutil"
+	supagents "github.com/fmind/supagents/v5"
+	"github.com/fmind/supagents/v5/internal/fsutil"
 )
 
 type colorConfig struct {
@@ -221,13 +221,26 @@ type jsonMapping struct {
 }
 
 type jsonBuildPayload struct {
+	OK        bool              `json:"ok"`
+	Command   string            `json:"command"`
+	Scope     string            `json:"scope"`
+	SourceDir string            `json:"source_dir"`
+	DryRun    bool              `json:"dry_run"`
+	Written   []string          `json:"written"`
+	Unchanged []string          `json:"unchanged"`
+	Warnings  []jsonIssue       `json:"warnings"`
+	Errors    []jsonIssue       `json:"errors"`
+	Mappings  []jsonMapping     `json:"mappings"`
+	Diffs     map[string]string `json:"diffs,omitzero"`
+}
+
+type jsonCheckPayload struct {
 	OK                bool              `json:"ok"`
 	Command           string            `json:"command"`
 	Scope             string            `json:"scope"`
 	SourceDir         string            `json:"source_dir"`
-	DryRun            bool              `json:"dry_run"`
 	OrphanScanSkipped bool              `json:"orphan_scan_skipped"`
-	Written           []string          `json:"written"`
+	Changed           []string          `json:"changed"`
 	Unchanged         []string          `json:"unchanged"`
 	Obsolete          []string          `json:"obsolete"`
 	Warnings          []jsonIssue       `json:"warnings"`
@@ -243,21 +256,10 @@ func nonNilSlice[T any](s []T) []T {
 	return s
 }
 
-func buildJSONPayload(
-	summary supagents.BuildSummary,
-	failed, isCheck bool,
-	scope supagents.Scope,
-	sourceDir string,
-	noWrite, wantDiff bool,
-	diffs map[string]string,
-) jsonBuildPayload {
-	cmd := "build"
-	if isCheck {
-		cmd = "check"
-	}
-	warnings := make([]jsonIssue, 0, summary.WarningCount())
-	errs := make([]jsonIssue, 0, summary.ErrorCount()+len(summary.FatalErrors))
-	for _, src := range summary.Sources {
+func collectIssuesAndMappings(sources []*supagents.Source, fatal []supagents.PathError, plans []supagents.Plan) (warnings, errs []jsonIssue, mappings []jsonMapping) {
+	warnings = make([]jsonIssue, 0)
+	errs = make([]jsonIssue, 0, len(fatal))
+	for _, src := range sources {
 		for _, msg := range src.Warnings {
 			warnings = append(warnings, jsonIssue{Source: src.Path, Message: msg})
 		}
@@ -265,36 +267,78 @@ func buildJSONPayload(
 			errs = append(errs, jsonIssue{Source: src.Path, Message: msg})
 		}
 	}
-	for _, pe := range summary.FatalErrors {
+	for _, pe := range fatal {
 		errs = append(errs, jsonIssue{Source: pe.Path, Message: pe.Message})
 	}
-	mappings := make([]jsonMapping, 0, len(summary.Plans))
-	for _, p := range summary.Plans {
+	mappings = make([]jsonMapping, 0, len(plans))
+	for _, p := range plans {
 		mappings = append(mappings, jsonMapping{
 			Source: p.Source.Path,
 			Target: p.TargetName,
 			Output: p.OutputPath,
 		})
 	}
+	return warnings, errs, mappings
+}
+
+func nonNilDiffs(diffs map[string]string) map[string]string {
+	if diffs == nil {
+		return map[string]string{}
+	}
+	return diffs
+}
+
+func buildJSONPayload(
+	res supagents.BuildResult,
+	failed bool,
+	scope supagents.Scope,
+	sourceDir string,
+	noWrite, wantDiff bool,
+	diffs map[string]string,
+) jsonBuildPayload {
+	warnings, errs, mappings := collectIssuesAndMappings(res.Sources, res.FatalErrors, res.Plans)
 	payload := jsonBuildPayload{
+		OK:        !failed,
+		Command:   "build",
+		Scope:     string(scope),
+		SourceDir: sourceDir,
+		DryRun:    noWrite,
+		Written:   nonNilSlice(res.Written),
+		Unchanged: nonNilSlice(res.Unchanged),
+		Warnings:  warnings,
+		Errors:    errs,
+		Mappings:  mappings,
+	}
+	if wantDiff {
+		payload.Diffs = nonNilDiffs(diffs)
+	}
+	return payload
+}
+
+func checkJSONPayload(
+	res supagents.CheckResult,
+	failed bool,
+	scope supagents.Scope,
+	sourceDir string,
+	wantDiff bool,
+	diffs map[string]string,
+) jsonCheckPayload {
+	warnings, errs, mappings := collectIssuesAndMappings(res.Sources, res.FatalErrors, res.Plans)
+	payload := jsonCheckPayload{
 		OK:                !failed,
-		Command:           cmd,
+		Command:           "check",
 		Scope:             string(scope),
 		SourceDir:         sourceDir,
-		DryRun:            noWrite,
-		OrphanScanSkipped: summary.OrphanScanSkipped,
-		Written:           nonNilSlice(summary.Written),
-		Unchanged:         nonNilSlice(summary.SkippedUnchanged),
-		Obsolete:          nonNilSlice(summary.Orphans),
+		OrphanScanSkipped: res.OrphanScanSkipped,
+		Changed:           nonNilSlice(res.Changed),
+		Unchanged:         nonNilSlice(res.Unchanged),
+		Obsolete:          nonNilSlice(res.Obsolete),
 		Warnings:          warnings,
 		Errors:            errs,
 		Mappings:          mappings,
 	}
 	if wantDiff {
-		if diffs == nil {
-			diffs = map[string]string{}
-		}
-		payload.Diffs = diffs
+		payload.Diffs = nonNilDiffs(diffs)
 	}
 	return payload
 }
@@ -318,21 +362,36 @@ func SanitizeDiffForTTY(s string) string {
 	return fsutil.EscapeControlRunes(s, func(r rune) bool { return r == '\n' || r == '\t' }, 0)
 }
 
-func renderBuildSummary(stdout io.Writer, summary supagents.BuildSummary, diffs []string, isCheck, noWrite, verbose bool, cc colorConfig) error {
+func renderBuildSummary(stdout io.Writer, res supagents.BuildResult, diffs []string, noWrite, verbose bool, cc colorConfig) error {
+	return renderSummaryTable(stdout, res.Plans, res.Written, res.Unchanged, nil, diffs, false, noWrite, verbose, res.WarningCount(), len(res.FatalErrors)+res.ErrorCount(), cc)
+}
+
+func renderCheckSummary(stdout io.Writer, res supagents.CheckResult, diffs []string, verbose bool, cc colorConfig) error {
+	return renderSummaryTable(stdout, res.Plans, res.Changed, res.Unchanged, res.Obsolete, diffs, true, true, verbose, res.WarningCount(), len(res.FatalErrors)+res.ErrorCount(), cc)
+}
+
+func renderSummaryTable(
+	stdout io.Writer,
+	plans []supagents.Plan,
+	changed, unchanged, obsolete, diffs []string,
+	isCheck, noWrite, verbose bool,
+	warnCount, errCount int,
+	cc colorConfig,
+) error {
 	verb := "wrote"
 	if noWrite {
 		verb = "would write"
 	}
-	writtenSet := make(map[string]bool, len(summary.Written))
-	for _, p := range summary.Written {
+	writtenSet := make(map[string]bool, len(changed))
+	for _, p := range changed {
 		writtenSet[p] = true
 	}
-	unchangedSet := make(map[string]bool, len(summary.SkippedUnchanged))
-	for _, p := range summary.SkippedUnchanged {
+	unchangedSet := make(map[string]bool, len(unchanged))
+	for _, p := range unchanged {
 		unchangedSet[p] = true
 	}
 	var rows [][]string
-	for _, p := range summary.Plans {
+	for _, p := range plans {
 		switch {
 		case writtenSet[p.OutputPath]:
 			rows = append(rows, []string{p.Source.Name, p.TargetName, verb, p.OutputPath})
@@ -340,7 +399,7 @@ func renderBuildSummary(stdout io.Writer, summary supagents.BuildSummary, diffs 
 			rows = append(rows, []string{p.Source.Name, p.TargetName, "unchanged", p.OutputPath})
 		}
 	}
-	for _, o := range summary.Orphans {
+	for _, o := range obsolete {
 		rows = append(rows, []string{"-", "-", "obsolete", o})
 	}
 	if len(rows) > 0 {
@@ -363,16 +422,16 @@ func renderBuildSummary(stdout io.Writer, summary supagents.BuildSummary, diffs 
 	}
 	obsoletePart := ""
 	if isCheck {
-		obsoletePart = fmt.Sprintf(", %d obsolete", len(summary.Orphans))
+		obsoletePart = fmt.Sprintf(", %d obsolete", len(obsolete))
 	}
 	line := fmt.Sprintf(
 		"%s: %d %s, %d unchanged%s, %d warnings, %d errors\n",
 		style("Summary", "bold", stdout, cc),
-		len(summary.Written), summaryVerb,
-		len(summary.SkippedUnchanged),
+		len(changed), summaryVerb,
+		len(unchanged),
 		obsoletePart,
-		summary.WarningCount(),
-		len(summary.FatalErrors)+summary.ErrorCount(),
+		warnCount,
+		errCount,
 	)
 	return writeOut(stdout, line)
 }

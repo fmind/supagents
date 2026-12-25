@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/fmind/supagents/v4/internal/fsutil"
+	"github.com/fmind/supagents/v5/internal/fsutil"
 )
 
 const (

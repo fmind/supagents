@@ -9,8 +9,8 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 
-	supagents "github.com/fmind/supagents/v4"
-	"github.com/fmind/supagents/v4/internal/render"
+	supagents "github.com/fmind/supagents/v5"
+	"github.com/fmind/supagents/v5/internal/render"
 )
 
 func writeSrc(t *testing.T, dir, name, content string) string {
@@ -34,9 +34,9 @@ func TestBuildCheckCleanLifecycle(t *testing.T) {
 		"---\nname: reviewer\ndescription: Review changes\nAGY:\n  subagent: true\nCLAUDE:\n  model: inherit\nCODEX:\n  sandbox_mode: read-only\n  APPEND_BODY: Report evidence.\n---\n"+body+"\n",
 	)
 
-	built := supagents.Build(supagents.Options{Scope: supagents.ScopeProject, CWD: cwd, Strict: true})
-	if len(built.FatalErrors) > 0 || built.ErrorCount() > 0 || built.WarningCount() > 0 {
-		t.Fatalf("unexpected build issues: %+v", built)
+	built, err := supagents.Build(supagents.BuildOptions{Scope: supagents.ScopeProject, CWD: cwd, Strict: true})
+	if err != nil || len(built.FatalErrors) > 0 || built.ErrorCount() > 0 || built.WarningCount() > 0 {
+		t.Fatalf("unexpected build issues: err=%v built=%+v", err, built)
 	}
 	if len(built.Written) != 3 {
 		t.Fatalf("written = %d, want 3", len(built.Written))
@@ -54,17 +54,17 @@ func TestBuildCheckCleanLifecycle(t *testing.T) {
 		t.Fatalf("developer_instructions = %q", got)
 	}
 
-	checked := supagents.Check(supagents.Options{Scope: supagents.ScopeProject, CWD: cwd})
-	if len(checked.Written) != 0 || len(checked.SkippedUnchanged) != 3 || len(checked.Orphans) != 0 {
-		t.Fatalf("unexpected check summary: %+v", checked)
+	checked, err := supagents.Check(supagents.Options{Scope: supagents.ScopeProject, CWD: cwd})
+	if err != nil || len(checked.Changed) != 0 || len(checked.Unchanged) != 3 || len(checked.Obsolete) != 0 {
+		t.Fatalf("unexpected check summary: err=%v checked=%+v", err, checked)
 	}
 
 	if err := os.Remove(filepath.Join(srcDir, "reviewer.md")); err != nil {
 		t.Fatal(err)
 	}
-	clean := supagents.PlanClean(supagents.Options{Scope: supagents.ScopeProject, CWD: cwd})
-	if clean.HasBlockers() || len(clean.Orphans) != 3 {
-		t.Fatalf("unexpected clean plan: %+v", clean)
+	clean, err := supagents.PlanClean(supagents.Options{Scope: supagents.ScopeProject, CWD: cwd})
+	if err != nil || clean.HasBlockers() || len(clean.Orphans) != 3 {
+		t.Fatalf("unexpected clean plan: err=%v clean=%+v", err, clean)
 	}
 	for _, orphan := range clean.Orphans {
 		if err := clean.Unlink(orphan); err != nil {
@@ -88,9 +88,9 @@ func TestInvalidCodexAndUnownedOutputsFailClosed(t *testing.T) {
 	for _, fields := range cases {
 		cwd := t.TempDir()
 		writeSrc(t, filepath.Join(cwd, ".agents", "supagents"), "a.md", "---\n"+fields+"\nCLAUDE: {}\n---\nBody.\n")
-		res := supagents.Build(supagents.Options{Scope: supagents.ScopeProject, CWD: cwd})
-		if res.ErrorCount() == 0 || len(res.Written) != 0 {
-			t.Fatalf("fields %q should fail without writes: %+v", fields, res)
+		res, err := supagents.Build(supagents.BuildOptions{Scope: supagents.ScopeProject, CWD: cwd})
+		if err != nil || res.ErrorCount() == 0 || len(res.Written) != 0 {
+			t.Fatalf("fields %q should fail without writes: err=%v res=%+v", fields, err, res)
 		}
 	}
 
@@ -111,9 +111,9 @@ func TestInvalidCodexAndUnownedOutputsFailClosed(t *testing.T) {
 		case "symlink":
 			symlinkOrSkip(t, src, out)
 		}
-		res := supagents.Build(supagents.Options{Scope: supagents.ScopeProject, CWD: cwd})
-		if len(res.FatalErrors) == 0 || len(res.Written) != 0 {
-			t.Fatalf("kind %s should fail before writes: %+v", kind, res)
+		res, err := supagents.Build(supagents.BuildOptions{Scope: supagents.ScopeProject, CWD: cwd})
+		if err != nil || len(res.FatalErrors) == 0 || len(res.Written) != 0 {
+			t.Fatalf("kind %s should fail before writes: err=%v res=%+v", kind, err, res)
 		}
 	}
 }
@@ -135,16 +135,16 @@ func TestSymlinkFIFOAndProtectedOutputRefused(t *testing.T) {
 	if err := os.Symlink(fifo, filepath.Join(srcDir, "agent.md")); err != nil {
 		t.Fatal(err)
 	}
-	res := supagents.Build(supagents.Options{Scope: supagents.ScopeProject, CWD: cwd})
-	if len(res.FatalErrors) == 0 || !strings.Contains(res.FatalErrors[0].Message, "not a regular file") {
-		t.Fatalf("expected FIFO rejection, got %+v", res.FatalErrors)
+	res, err := supagents.Build(supagents.BuildOptions{Scope: supagents.ScopeProject, CWD: cwd})
+	if err != nil || len(res.FatalErrors) == 0 || !strings.Contains(res.FatalErrors[0].Message, "not a regular file") {
+		t.Fatalf("expected FIFO rejection, err=%v got %+v", err, res.FatalErrors)
 	}
 
 	cwd2 := t.TempDir()
 	writeSrc(t, filepath.Join(cwd2, ".agents", "supagents"), "agent.md", "---\nCLAUDE:\n  OUTPUT: ../../.git/agent.md\n---\nBody.\n")
-	res2 := supagents.Build(supagents.Options{Scope: supagents.ScopeProject, CWD: cwd2, AllowCustomOutput: true})
-	if res2.ErrorCount() == 0 || len(res2.Written) != 0 {
-		t.Fatalf("expected protected dir rejection, got %+v", res2)
+	res2, err := supagents.Build(supagents.BuildOptions{Scope: supagents.ScopeProject, CWD: cwd2, AllowCustomOutput: true})
+	if err != nil || res2.ErrorCount() == 0 || len(res2.Written) != 0 {
+		t.Fatalf("expected protected dir rejection, err=%v got %+v", err, res2)
 	}
 }
 
@@ -159,22 +159,22 @@ func TestOutputDirectiveAndDanglingSymlinkBoundaries(t *testing.T) {
 	cwd := filepath.Join(base, "repo")
 	writeSrc(t, filepath.Join(cwd, ".agents", "supagents"), "agent.md", "---\nCLAUDE:\n  OUTPUT: ../../../outside.md\n---\nBody.\n")
 	for _, allow := range []bool{false, true} {
-		res := supagents.Build(supagents.Options{Scope: supagents.ScopeProject, CWD: cwd, AllowCustomOutput: allow})
-		if res.ErrorCount() == 0 || len(res.Written) != 0 {
-			t.Fatalf("escaping OUTPUT (allow=%v) must fail without writes: %+v", allow, res)
+		res, err := supagents.Build(supagents.BuildOptions{Scope: supagents.ScopeProject, CWD: cwd, AllowCustomOutput: allow})
+		if err != nil || res.ErrorCount() == 0 || len(res.Written) != 0 {
+			t.Fatalf("escaping OUTPUT (allow=%v) must fail without writes: err=%v res=%+v", allow, err, res)
 		}
 	}
 
 	// In-scope custom OUTPUT requires AllowCustomOutput.
 	cwdCustom := t.TempDir()
 	writeSrc(t, filepath.Join(cwdCustom, ".agents", "supagents"), "agent.md", "---\nCLAUDE:\n  OUTPUT: ../../custom/agent.md\n---\nBody.\n")
-	denied := supagents.Build(supagents.Options{Scope: supagents.ScopeProject, CWD: cwdCustom, AllowCustomOutput: false})
-	if denied.ErrorCount() == 0 || len(denied.Written) != 0 {
-		t.Fatalf("in-scope custom OUTPUT without AllowCustomOutput must fail: %+v", denied)
+	denied, err := supagents.Build(supagents.BuildOptions{Scope: supagents.ScopeProject, CWD: cwdCustom, AllowCustomOutput: false})
+	if err != nil || denied.ErrorCount() == 0 || len(denied.Written) != 0 {
+		t.Fatalf("in-scope custom OUTPUT without AllowCustomOutput must fail: err=%v res=%+v", err, denied)
 	}
-	allowed := supagents.Build(supagents.Options{Scope: supagents.ScopeProject, CWD: cwdCustom, AllowCustomOutput: true})
-	if len(allowed.FatalErrors) > 0 || allowed.ErrorCount() > 0 || len(allowed.Written) != 1 {
-		t.Fatalf("in-scope custom OUTPUT with AllowCustomOutput must succeed: %+v", allowed)
+	allowed, err := supagents.Build(supagents.BuildOptions{Scope: supagents.ScopeProject, CWD: cwdCustom, AllowCustomOutput: true})
+	if err != nil || len(allowed.FatalErrors) > 0 || allowed.ErrorCount() > 0 || len(allowed.Written) != 1 {
+		t.Fatalf("in-scope custom OUTPUT with AllowCustomOutput must succeed: err=%v res=%+v", err, allowed)
 	}
 
 	// Dangling symlink output dir escaping scope fails closed before sibling writes (AGY).
@@ -188,9 +188,9 @@ func TestOutputDirectiveAndDanglingSymlinkBoundaries(t *testing.T) {
 	if err := os.Symlink(outsideMissing, filepath.Join(repo, ".claude", "agents")); err != nil {
 		t.Fatal(err)
 	}
-	danglingRes := supagents.Build(supagents.Options{Scope: supagents.ScopeProject, CWD: repo})
-	if danglingRes.ErrorCount() == 0 && len(danglingRes.FatalErrors) == 0 {
-		t.Fatalf("dangling symlink output dir must fail closed: %+v", danglingRes)
+	danglingRes, err := supagents.Build(supagents.BuildOptions{Scope: supagents.ScopeProject, CWD: repo})
+	if err != nil || (danglingRes.ErrorCount() == 0 && len(danglingRes.FatalErrors) == 0) {
+		t.Fatalf("dangling symlink output dir must fail closed: err=%v res=%+v", err, danglingRes)
 	}
 	if len(danglingRes.Written) != 0 {
 		t.Fatalf("dangling symlink output dir must not write sibling targets: %+v", danglingRes.Written)
@@ -200,25 +200,25 @@ func TestOutputDirectiveAndDanglingSymlinkBoundaries(t *testing.T) {
 func TestInitSourceDefaultsAndSymlinkRefusal(t *testing.T) {
 	t.Parallel()
 	cwd := t.TempDir()
-	res := supagents.InitSource(supagents.InitOptions{
+	_, err := supagents.InitSource(supagents.InitOptions{
 		Stem:   "true",
 		Scope:  supagents.ScopeProject,
 		Config: supagents.DefaultConfig(),
 		CWD:    cwd,
 	})
-	if res.Err != nil {
-		t.Fatalf("InitSource(true): %v", res.Err)
+	if err != nil {
+		t.Fatalf("InitSource(true): %v", err)
 	}
-	built := supagents.Build(supagents.Options{Scope: supagents.ScopeProject, CWD: cwd, Strict: true})
-	if len(built.FatalErrors) > 0 || built.ErrorCount() > 0 || built.WarningCount() > 0 || len(built.Written) != 13 {
-		t.Fatalf("expected clean 13-target build, got %+v", built)
+	built, err := supagents.Build(supagents.BuildOptions{Scope: supagents.ScopeProject, CWD: cwd, Strict: true})
+	if err != nil || len(built.FatalErrors) > 0 || built.ErrorCount() > 0 || built.WarningCount() > 0 || len(built.Written) != 13 {
+		t.Fatalf("expected clean 13-target build, err=%v got %+v", err, built)
 	}
 
 	linkDir := t.TempDir()
 	outside := filepath.Join(linkDir, "outside.md")
 	_ = os.WriteFile(outside, []byte("keep"), 0o600)
 	symlinkOrSkip(t, outside, filepath.Join(linkDir, "reviewer.md"))
-	bad := supagents.InitSource(supagents.InitOptions{
+	_, badErr := supagents.InitSource(supagents.InitOptions{
 		Stem:      "reviewer",
 		Scope:     supagents.ScopeProject,
 		Config:    supagents.DefaultConfig(),
@@ -226,8 +226,8 @@ func TestInitSourceDefaultsAndSymlinkRefusal(t *testing.T) {
 		SourceDir: linkDir,
 		Force:     true,
 	})
-	if bad.Err == nil || !strings.Contains(bad.Err.Error(), "symlink") {
-		t.Fatalf("expected symlink refusal, got %+v", bad)
+	if badErr == nil || !strings.Contains(badErr.Error(), "symlink") {
+		t.Fatalf("expected symlink refusal, got %v", badErr)
 	}
 }
 
@@ -243,17 +243,17 @@ func TestOverlappingSourcePreservedDuringClean(t *testing.T) {
 	cfg, err := supagents.NewConfig(map[string]supagents.TargetConfig{
 		"CLAUDE": {GlobalPath: "~/.claude/agents", ProjectPath: "inputs", FilenameSuffix: ".md", Format: supagents.FormatMarkdown, BodyKey: "developer_instructions"},
 		"CODEX":  {GlobalPath: "~/.codex/agents", ProjectPath: ".codex/agents", FilenameSuffix: ".toml", Format: supagents.FormatTOML, BodyKey: "developer_instructions"},
-	}, nil)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	res := supagents.Build(supagents.Options{Scope: supagents.ScopeProject, Config: cfg, CWD: cwd, SourceDir: srcDir})
-	if len(res.FatalErrors) > 0 || len(res.Written) != 1 {
-		t.Fatalf("unexpected build: %+v", res)
+	res, err := supagents.Build(supagents.BuildOptions{Scope: supagents.ScopeProject, Config: cfg, CWD: cwd, SourceDir: srcDir})
+	if err != nil || len(res.FatalErrors) > 0 || len(res.Written) != 1 {
+		t.Fatalf("unexpected build: err=%v res=%+v", err, res)
 	}
-	clean := supagents.PlanClean(supagents.Options{Scope: supagents.ScopeProject, Config: cfg, CWD: cwd, SourceDir: srcDir})
-	if clean.HasBlockers() || len(clean.Orphans) != 0 {
-		t.Fatalf("marked source must not be reported as orphan: %+v", clean)
+	clean, err := supagents.PlanClean(supagents.Options{Scope: supagents.ScopeProject, Config: cfg, CWD: cwd, SourceDir: srcDir})
+	if err != nil || clean.HasBlockers() || len(clean.Orphans) != 0 {
+		t.Fatalf("marked source must not be reported as orphan: err=%v clean=%+v", err, clean)
 	}
 	if _, err := os.Stat(srcPath); err != nil {
 		t.Fatalf("source missing: %v", err)
@@ -273,56 +273,55 @@ func TestDirectNonRegularSourcesFailClosed(t *testing.T) {
 	if err := makeFIFO(filepath.Join(srcFIFO, "pipe.md"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	resFIFO := supagents.Build(supagents.Options{Scope: supagents.ScopeProject, CWD: cwdFIFO})
-	if len(resFIFO.FatalErrors) == 0 || !strings.Contains(resFIFO.FatalErrors[0].Message, "not a regular file") {
-		t.Fatalf("expected direct FIFO rejection, got %+v", resFIFO.FatalErrors)
+	resFIFO, err := supagents.Build(supagents.BuildOptions{Scope: supagents.ScopeProject, CWD: cwdFIFO})
+	if err != nil || len(resFIFO.FatalErrors) == 0 || !strings.Contains(resFIFO.FatalErrors[0].Message, "not a regular file") {
+		t.Fatalf("expected direct FIFO rejection, err=%v got %+v", err, resFIFO.FatalErrors)
 	}
 
 	cwdDir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(cwdDir, ".agents", "supagents", "folder.md"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	resDir := supagents.Build(supagents.Options{Scope: supagents.ScopeProject, CWD: cwdDir})
-	if len(resDir.FatalErrors) == 0 || !strings.Contains(resDir.FatalErrors[0].Message, "not a regular file") {
-		t.Fatalf("expected .md directory rejection, got %+v", resDir.FatalErrors)
+	resDir, err := supagents.Build(supagents.BuildOptions{Scope: supagents.ScopeProject, CWD: cwdDir})
+	if err != nil || len(resDir.FatalErrors) == 0 || !strings.Contains(resDir.FatalErrors[0].Message, "not a regular file") {
+		t.Fatalf("expected .md directory rejection, err=%v got %+v", err, resDir.FatalErrors)
 	}
 }
 
-func TestPublicAPITargetMaps(t *testing.T) {
+func TestPublicAPITargetSlices(t *testing.T) {
 	t.Parallel()
-	cfg, err := supagents.NewConfig(supagents.DefaultTargets(), map[string]bool{"CLAUDE": false, "CODEX": true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.IsExplicitProject("CLAUDE") {
-		t.Fatal("false explicitProject entry must not mark CLAUDE explicit")
-	}
-	if !cfg.IsExplicitProject("CODEX") {
-		t.Fatal("true explicitProject entry must mark CODEX explicit")
-	}
-
 	cwd := t.TempDir()
-	initRes := supagents.InitSource(supagents.InitOptions{
+	initRes, err := supagents.InitSource(supagents.InitOptions{
 		Stem:    "reviewer",
 		Scope:   supagents.ScopeProject,
 		Config:  supagents.DefaultConfig(),
 		CWD:     cwd,
-		Targets: map[string]bool{"claude": true, "codex": false},
+		Targets: []string{"claude"},
 	})
-	if initRes.Err != nil {
-		t.Fatalf("InitSource failed: %v", initRes.Err)
+	if err != nil {
+		t.Fatalf("InitSource failed: %v", err)
 	}
 	if len(initRes.Targets) != 1 || initRes.Targets[0] != "CLAUDE" {
 		t.Fatalf("InitSource targets = %v, want [CLAUDE]", initRes.Targets)
 	}
 
-	built := supagents.Build(supagents.Options{
+	built, err := supagents.Build(supagents.BuildOptions{
 		Scope:   supagents.ScopeProject,
 		CWD:     cwd,
-		Targets: map[string]bool{"claude": true, "codex": false},
+		Targets: []string{"claude"},
 	})
-	if len(built.FatalErrors) > 0 || built.ErrorCount() > 0 || len(built.Written) != 1 {
-		t.Fatalf("expected 1 write for lowercase target filter, got %+v", built)
+	if err != nil || len(built.FatalErrors) > 0 || built.ErrorCount() > 0 || len(built.Written) != 1 {
+		t.Fatalf("expected 1 write for lowercase target filter, err=%v got %+v", err, built)
+	}
+
+	// Empty slice selects all targets unambiguously.
+	listed, err := supagents.List(supagents.Options{
+		Scope:   supagents.ScopeProject,
+		CWD:     cwd,
+		Targets: []string{},
+	})
+	if err != nil || len(listed.Plans) != 1 {
+		t.Fatalf("empty Targets slice should match all targets: err=%v plans=%+v", err, listed.Plans)
 	}
 }
 
@@ -397,9 +396,9 @@ func TestOutputDotDotSymlinkBypassAndTrailingSlashRejected(t *testing.T) {
 			}
 			output, forbidden := tc.setup(repo, outside)
 			writeSrc(t, filepath.Join(repo, ".agents", "supagents"), "agent.md", "---\nCLAUDE:\n  OUTPUT: "+output+"\n---\nBody.\n")
-			res := supagents.Build(supagents.Options{Scope: supagents.ScopeProject, CWD: repo, AllowCustomOutput: tc.allow})
-			if res.ErrorCount() == 0 || len(res.Written) != 0 {
-				t.Fatalf("%s must fail with 0 writes, got %+v", tc.name, res)
+			res, err := supagents.Build(supagents.BuildOptions{Scope: supagents.ScopeProject, CWD: repo, AllowCustomOutput: tc.allow})
+			if err != nil || res.ErrorCount() == 0 || len(res.Written) != 0 {
+				t.Fatalf("%s must fail with 0 writes, err=%v got %+v", tc.name, err, res)
 			}
 			if _, err := os.Stat(forbidden); !os.IsNotExist(err) {
 				t.Fatalf("%s wrote forbidden path %s", tc.name, forbidden)
@@ -412,60 +411,57 @@ func TestInvalidScopeAndStrictWarningsBlockOperations(t *testing.T) {
 	t.Parallel()
 	cwd := t.TempDir()
 	badScope := supagents.Scope("PROJECT")
-	if res := supagents.Build(supagents.Options{Scope: badScope, CWD: cwd}); len(res.FatalErrors) == 0 {
+	if _, err := supagents.Build(supagents.BuildOptions{Scope: badScope, CWD: cwd}); err == nil {
 		t.Fatal("Build must fail on invalid Scope")
 	}
-	if res := supagents.Check(supagents.Options{Scope: badScope, CWD: cwd}); len(res.FatalErrors) == 0 {
+	if _, err := supagents.Check(supagents.Options{Scope: badScope, CWD: cwd}); err == nil {
 		t.Fatal("Check must fail on invalid Scope")
 	}
-	if res := supagents.List(supagents.Options{Scope: badScope, CWD: cwd}); len(res.FatalErrors) == 0 {
+	if _, err := supagents.List(supagents.Options{Scope: badScope, CWD: cwd}); err == nil {
 		t.Fatal("List must fail on invalid Scope")
 	}
-	if res := supagents.PlanClean(supagents.Options{Scope: badScope, CWD: cwd}); !res.HasBlockers() {
+	if _, err := supagents.PlanClean(supagents.Options{Scope: badScope, CWD: cwd}); err == nil {
 		t.Fatal("PlanClean must fail on invalid Scope")
 	}
-	if res := supagents.InitSource(supagents.InitOptions{Stem: "x", Scope: badScope, CWD: cwd}); res.Err == nil {
+	if _, err := supagents.InitSource(supagents.InitOptions{Stem: "x", Scope: badScope, CWD: cwd}); err == nil {
 		t.Fatal("InitSource must fail on invalid Scope")
 	}
 
 	warnDir := t.TempDir()
 	writeSrc(t, filepath.Join(warnDir, ".agents", "supagents"), "agent.md", "---\nname: agent\nCLAUDE: {}\nCLAUD: {}\n---\nBody.\n")
-	built := supagents.Build(supagents.Options{Scope: supagents.ScopeProject, CWD: warnDir, Strict: true})
-	if built.WarningCount() == 0 || len(built.Written) != 0 {
-		t.Fatalf("strict Build with warnings must write nothing, got %+v", built)
+	built, err := supagents.Build(supagents.BuildOptions{Scope: supagents.ScopeProject, CWD: warnDir, Strict: true})
+	if err != nil || built.WarningCount() == 0 || len(built.Written) != 0 {
+		t.Fatalf("strict Build with warnings must write nothing, err=%v got %+v", err, built)
 	}
-	checked := supagents.Check(supagents.Options{Scope: supagents.ScopeProject, CWD: warnDir})
-	if checked.WarningCount() == 0 || !checked.OrphanScanSkipped {
-		t.Fatalf("Check with warnings must skip orphan scan, got %+v", checked)
+	checked, err := supagents.Check(supagents.Options{Scope: supagents.ScopeProject, CWD: warnDir})
+	if err != nil || checked.WarningCount() == 0 || !checked.OrphanScanSkipped {
+		t.Fatalf("Check with warnings must skip orphan scan, err=%v got %+v", err, checked)
 	}
-	clean := supagents.PlanClean(supagents.Options{Scope: supagents.ScopeProject, CWD: warnDir})
-	if !clean.HasBlockers() {
-		t.Fatalf("PlanClean with warnings must report blockers, got %+v", clean)
+	clean, err := supagents.PlanClean(supagents.Options{Scope: supagents.ScopeProject, CWD: warnDir})
+	if err != nil || !clean.HasBlockers() {
+		t.Fatalf("PlanClean with warnings must report blockers, err=%v got %+v", err, clean)
 	}
 
 	initDir := t.TempDir()
-	first := supagents.InitSource(supagents.InitOptions{Stem: "agent", Scope: supagents.ScopeProject, CWD: initDir, Targets: map[string]bool{"CLAUDE": true}})
-	if first.Err != nil {
-		t.Fatalf("first InitSource failed: %v", first.Err)
+	first, err := supagents.InitSource(supagents.InitOptions{Stem: "agent", Scope: supagents.ScopeProject, CWD: initDir, Targets: []string{"CLAUDE"}})
+	if err != nil {
+		t.Fatalf("first InitSource failed: %v", err)
 	}
-	second := supagents.InitSource(supagents.InitOptions{Stem: "agent", Scope: supagents.ScopeProject, CWD: initDir, Targets: map[string]bool{"CLAUDE": true}})
-	if second.Err == nil || !strings.Contains(second.Err.Error(), "already exists") {
-		t.Fatalf("second InitSource without Force must fail, got %v", second.Err)
+	if _, err := supagents.InitSource(supagents.InitOptions{Stem: "agent", Scope: supagents.ScopeProject, CWD: initDir, Targets: []string{"CLAUDE"}}); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("second InitSource without Force must fail, got %v", err)
 	}
 	if err := os.WriteFile(first.Path, []byte("modified\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	forced := supagents.InitSource(supagents.InitOptions{Stem: "agent", Scope: supagents.ScopeProject, CWD: initDir, Targets: map[string]bool{"CLAUDE": true}, Force: true})
-	if forced.Err != nil {
-		t.Fatalf("InitSource with Force failed: %v", forced.Err)
+	if _, err := supagents.InitSource(supagents.InitOptions{Stem: "agent", Scope: supagents.ScopeProject, CWD: initDir, Targets: []string{"CLAUDE"}, Force: true}); err != nil {
+		t.Fatalf("InitSource with Force failed: %v", err)
 	}
 	data, err := os.ReadFile(first.Path)
 	if err != nil || !strings.Contains(string(data), "name: agent") {
 		t.Fatalf("Force overwrite failed: (%q, %v)", data, err)
 	}
-	forcedAgain := supagents.InitSource(supagents.InitOptions{Stem: "agent", Scope: supagents.ScopeProject, CWD: initDir, Targets: map[string]bool{"CLAUDE": true}, Force: true})
-	if forcedAgain.Err != nil {
-		t.Fatalf("InitSource with Force (unchanged) failed: %v", forcedAgain.Err)
+	if _, err := supagents.InitSource(supagents.InitOptions{Stem: "agent", Scope: supagents.ScopeProject, CWD: initDir, Targets: []string{"CLAUDE"}, Force: true}); err != nil {
+		t.Fatalf("InitSource with Force (unchanged) failed: %v", err)
 	}
 }
 
@@ -487,20 +483,20 @@ func TestExternalSymlinkedTargetDirLifecycle(t *testing.T) {
 	extOut := filepath.Join(linkExt, "agents")
 	cfg, err := supagents.NewConfig(map[string]supagents.TargetConfig{
 		"CLAUDE": {GlobalPath: "~/.claude/agents", ProjectPath: extOut, FilenameSuffix: ".md", Format: supagents.FormatMarkdown, BodyKey: "developer_instructions"},
-	}, map[string]bool{"CLAUDE": true})
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	srcDir := filepath.Join(repo, ".agents", "supagents")
 	srcPath := writeSrc(t, srcDir, "agent.md", "---\nname: agent\nCLAUDE: {}\n---\nFirst.\n")
 
-	built := supagents.Build(supagents.Options{Scope: supagents.ScopeProject, Config: cfg, CWD: repo, Strict: true})
-	if len(built.FatalErrors) > 0 || built.ErrorCount() > 0 || len(built.Written) != 1 {
-		t.Fatalf("Build via symlinked external target dir failed: %+v", built)
+	built, err := supagents.Build(supagents.BuildOptions{Scope: supagents.ScopeProject, Config: cfg, CWD: repo, Strict: true})
+	if err != nil || len(built.FatalErrors) > 0 || built.ErrorCount() > 0 || len(built.Written) != 1 {
+		t.Fatalf("Build via symlinked external target dir failed: err=%v got %+v", err, built)
 	}
-	checked := supagents.Check(supagents.Options{Scope: supagents.ScopeProject, Config: cfg, CWD: repo})
-	if len(checked.FatalErrors) > 0 || len(checked.SkippedUnchanged) != 1 {
-		t.Fatalf("Check via symlinked external target dir failed: %+v", checked)
+	checked, err := supagents.Check(supagents.Options{Scope: supagents.ScopeProject, Config: cfg, CWD: repo})
+	if err != nil || len(checked.FatalErrors) > 0 || len(checked.Unchanged) != 1 {
+		t.Fatalf("Check via symlinked external target dir failed: err=%v got %+v", err, checked)
 	}
 	diff, err := built.DiffOutput(built.Plans[0].OutputPath, built.Plans[0].Rendered+"Extra.\n")
 	if err != nil || !strings.Contains(diff, "+Extra.") {
@@ -509,9 +505,9 @@ func TestExternalSymlinkedTargetDirLifecycle(t *testing.T) {
 	if err := os.Remove(srcPath); err != nil {
 		t.Fatal(err)
 	}
-	clean := supagents.PlanClean(supagents.Options{Scope: supagents.ScopeProject, Config: cfg, CWD: repo})
-	if clean.HasBlockers() || len(clean.Orphans) != 1 {
-		t.Fatalf("PlanClean via symlinked external target dir failed: %+v", clean)
+	clean, err := supagents.PlanClean(supagents.Options{Scope: supagents.ScopeProject, Config: cfg, CWD: repo})
+	if err != nil || clean.HasBlockers() || len(clean.Orphans) != 1 {
+		t.Fatalf("PlanClean via symlinked external target dir failed: err=%v got %+v", err, clean)
 	}
 	if err := clean.Unlink(clean.Orphans[0]); err != nil {
 		t.Fatalf("CleanPlan.Unlink via symlinked external target dir failed: %v", err)
@@ -528,17 +524,17 @@ func TestUNCOutputDirectivesFailClosedAcrossCommands(t *testing.T) {
 		cwd := t.TempDir()
 		writeSrc(t, filepath.Join(cwd, ".agents", "supagents"), "agent.md", "---\nname: agent\nCLAUDE:\n  OUTPUT: "+raw+"\n---\nBody.\n")
 		opts := supagents.Options{Scope: supagents.ScopeProject, CWD: cwd, AllowCustomOutput: true}
-		if res := supagents.List(opts); len(res.Sources) == 0 || len(res.Sources[0].Errors) == 0 {
-			t.Fatalf("List(%q) must fail closed: %+v", raw, res)
+		if res, err := supagents.List(opts); err != nil || len(res.Sources) == 0 || len(res.Sources[0].Errors) == 0 {
+			t.Fatalf("List(%q) must fail closed: err=%v res=%+v", raw, err, res)
 		}
-		if res := supagents.Check(opts); res.ErrorCount() == 0 {
-			t.Fatalf("Check(%q) must fail closed: %+v", raw, res)
+		if res, err := supagents.Check(opts); err != nil || res.ErrorCount() == 0 {
+			t.Fatalf("Check(%q) must fail closed: err=%v res=%+v", raw, err, res)
 		}
-		if res := supagents.Build(opts); res.ErrorCount() == 0 || len(res.Written) != 0 {
-			t.Fatalf("Build(%q) must fail closed without writes: %+v", raw, res)
+		if res, err := supagents.Build(supagents.BuildOptions{Scope: supagents.ScopeProject, CWD: cwd, AllowCustomOutput: true}); err != nil || res.ErrorCount() == 0 || len(res.Written) != 0 {
+			t.Fatalf("Build(%q) must fail closed without writes: err=%v res=%+v", raw, err, res)
 		}
-		if res := supagents.PlanClean(opts); !res.HasBlockers() {
-			t.Fatalf("PlanClean(%q) must block cleanup: %+v", raw, res)
+		if res, err := supagents.PlanClean(opts); err != nil || !res.HasBlockers() {
+			t.Fatalf("PlanClean(%q) must block cleanup: err=%v res=%+v", raw, err, res)
 		}
 	}
 }
@@ -563,9 +559,9 @@ func TestRelativeAndTildeOutputDotDotSymlinkRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeSrc(t, filepath.Join(repo, ".agents", "supagents"), "agent.md", "---\nname: agent\nCLAUDE:\n  OUTPUT: ../../.claude/agents/link/../agent.md\n---\nBody.\n")
-	res := supagents.Build(supagents.Options{Scope: supagents.ScopeProject, CWD: repo, AllowCustomOutput: true})
-	if res.ErrorCount() == 0 || len(res.Written) != 0 {
-		t.Fatalf("relative OUTPUT link/.. must fail closed, got %+v", res)
+	res, err := supagents.Build(supagents.BuildOptions{Scope: supagents.ScopeProject, CWD: repo, AllowCustomOutput: true})
+	if err != nil || res.ErrorCount() == 0 || len(res.Written) != 0 {
+		t.Fatalf("relative OUTPUT link/.. must fail closed, err=%v got %+v", err, res)
 	}
 	if _, err := os.Stat(filepath.Join(outside, "agent.md")); !os.IsNotExist(err) {
 		t.Fatalf("relative OUTPUT link/.. wrote outside scope")
@@ -584,9 +580,9 @@ func TestRelativeAndTildeOutputDotDotSymlinkRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeSrc(t, filepath.Join(home, ".agents", "supagents"), "agent.md", "---\nname: agent\nCLAUDE:\n  OUTPUT: ~/.claude/agents/link/../agent.md\n---\nBody.\n")
-	gRes := supagents.Build(supagents.Options{Scope: supagents.ScopeGlobal, CWD: t.TempDir(), AllowCustomOutput: true})
-	if gRes.ErrorCount() == 0 || len(gRes.Written) != 0 {
-		t.Fatalf("tilde OUTPUT link/.. must fail closed, got %+v", gRes)
+	gRes, err := supagents.Build(supagents.BuildOptions{Scope: supagents.ScopeGlobal, CWD: t.TempDir(), AllowCustomOutput: true})
+	if err != nil || gRes.ErrorCount() == 0 || len(gRes.Written) != 0 {
+		t.Fatalf("tilde OUTPUT link/.. must fail closed, err=%v got %+v", err, gRes)
 	}
 	if _, err := os.Stat(filepath.Join(gOutside, "agent.md")); !os.IsNotExist(err) {
 		t.Fatalf("tilde OUTPUT link/.. wrote outside scope")
@@ -603,9 +599,9 @@ func TestPlanCleanBlocksOnRenderErrorsAndCollisions(t *testing.T) {
 	}
 	orphan := writeSrc(t, filepath.Join(cwd, ".claude", "agents"), "old.md", "---\n"+marker+"\n---\nOld.\n")
 	writeSrc(t, filepath.Join(cwd, ".agents", "supagents"), "reviewer.md", "---\nname: reviewer\nCODEX: {}\n---\nBody.\n")
-	clean := supagents.PlanClean(supagents.Options{Scope: supagents.ScopeProject, CWD: cwd})
-	if !clean.HasBlockers() || len(clean.Orphans) != 0 {
-		t.Fatalf("PlanClean must block on render error, got %+v", clean)
+	clean, err := supagents.PlanClean(supagents.Options{Scope: supagents.ScopeProject, CWD: cwd})
+	if err != nil || !clean.HasBlockers() || len(clean.Orphans) != 0 {
+		t.Fatalf("PlanClean must block on render error, err=%v got %+v", err, clean)
 	}
 	if _, err := os.Stat(orphan); err != nil {
 		t.Fatalf("orphan should remain untouched: %v", err)
@@ -617,9 +613,9 @@ func TestPlanCleanBlocksOnRenderErrorsAndCollisions(t *testing.T) {
 	targetOut := filepath.Join(cwdDup, ".claude", "agents", "shared.md")
 	writeSrc(t, filepath.Join(cwdDup, ".agents", "supagents"), "one.md", "---\nname: one\nCLAUDE:\n  OUTPUT: "+targetOut+"\n---\nOne.\n")
 	writeSrc(t, filepath.Join(cwdDup, ".agents", "supagents"), "two.md", "---\nname: two\nCLAUDE:\n  OUTPUT: "+targetOut+"\n---\nTwo.\n")
-	cleanDup := supagents.PlanClean(supagents.Options{Scope: supagents.ScopeProject, CWD: cwdDup})
-	if !cleanDup.HasBlockers() || len(cleanDup.Orphans) != 0 {
-		t.Fatalf("PlanClean must block on duplicate OUTPUT collision, got %+v", cleanDup)
+	cleanDup, err := supagents.PlanClean(supagents.Options{Scope: supagents.ScopeProject, CWD: cwdDup})
+	if err != nil || !cleanDup.HasBlockers() || len(cleanDup.Orphans) != 0 {
+		t.Fatalf("PlanClean must block on duplicate OUTPUT collision, err=%v got %+v", err, cleanDup)
 	}
 	if _, err := os.Stat(orphanDup); err != nil {
 		t.Fatalf("orphanDup should remain untouched: %v", err)
@@ -632,16 +628,16 @@ func TestTargetFilteredCleanProtectsSiblingOutputs(t *testing.T) {
 	cfg, err := supagents.NewConfig(map[string]supagents.TargetConfig{
 		"AGY":    {GlobalPath: "~/.gemini/config/agents", ProjectPath: ".agents/agents", FilenameSuffix: ".md", Format: supagents.FormatMarkdown, BodyKey: "developer_instructions"},
 		"CLAUDE": {GlobalPath: "~/.claude/agents", ProjectPath: ".agents/agents", FilenameSuffix: ".md", Format: supagents.FormatMarkdown, BodyKey: "developer_instructions"},
-	}, nil)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	srcDir := filepath.Join(cwd, ".agents", "supagents")
 	writeSrc(t, srcDir, "a.md", "---\nname: a\nAGY: {}\n---\nAlpha.\n")
 	writeSrc(t, srcDir, "b.md", "---\nname: b\nCLAUDE: {}\n---\nBeta.\n")
-	built := supagents.Build(supagents.Options{Scope: supagents.ScopeProject, Config: cfg, CWD: cwd, Strict: true})
-	if len(built.FatalErrors) > 0 || built.ErrorCount() > 0 || len(built.Written) != 2 {
-		t.Fatalf("initial build failed: %+v", built)
+	built, err := supagents.Build(supagents.BuildOptions{Scope: supagents.ScopeProject, Config: cfg, CWD: cwd, Strict: true})
+	if err != nil || len(built.FatalErrors) > 0 || built.ErrorCount() > 0 || len(built.Written) != 2 {
+		t.Fatalf("initial build failed: err=%v got %+v", err, built)
 	}
 	marker, err := render.MarkerLine("retired.md")
 	if err != nil {
@@ -649,56 +645,42 @@ func TestTargetFilteredCleanProtectsSiblingOutputs(t *testing.T) {
 	}
 	orphan := writeSrc(t, filepath.Join(cwd, ".agents", "agents"), "retired.md", "---\n"+marker+"\n---\nOld.\n")
 
-	checked := supagents.Check(supagents.Options{Scope: supagents.ScopeProject, Config: cfg, CWD: cwd, Targets: map[string]bool{"CLAUDE": true}})
-	if len(checked.FatalErrors) > 0 || len(checked.Orphans) != 1 || checked.Orphans[0] != orphan {
-		t.Fatalf("filtered Check must protect sibling AGY output and flag only retired.md: %+v", checked)
+	checked, err := supagents.Check(supagents.Options{Scope: supagents.ScopeProject, Config: cfg, CWD: cwd, Targets: []string{"CLAUDE"}})
+	if err != nil || len(checked.FatalErrors) > 0 || len(checked.Obsolete) != 1 || checked.Obsolete[0] != orphan {
+		t.Fatalf("filtered Check must protect sibling AGY output and flag only retired.md: err=%v got %+v", err, checked)
 	}
-	clean := supagents.PlanClean(supagents.Options{Scope: supagents.ScopeProject, Config: cfg, CWD: cwd, Targets: map[string]bool{"CLAUDE": true}})
-	if clean.HasBlockers() || len(clean.Orphans) != 1 || clean.Orphans[0] != orphan {
-		t.Fatalf("filtered PlanClean must protect sibling AGY output and flag only retired.md: %+v", clean)
+	clean, err := supagents.PlanClean(supagents.Options{Scope: supagents.ScopeProject, Config: cfg, CWD: cwd, Targets: []string{"CLAUDE"}})
+	if err != nil || clean.HasBlockers() || len(clean.Orphans) != 1 || clean.Orphans[0] != orphan {
+		t.Fatalf("filtered PlanClean must protect sibling AGY output and flag only retired.md: err=%v got %+v", err, clean)
 	}
 }
 
 func TestUnknownTargetsFailClosedAndInitAcceptsMDSuffix(t *testing.T) {
 	t.Parallel()
 	cwd := t.TempDir()
-	bad := supagents.Options{Scope: supagents.ScopeProject, CWD: cwd, Targets: map[string]bool{"CLAUD": true}}
-	if res := supagents.Build(bad); len(res.FatalErrors) == 0 {
+	bad := supagents.Options{Scope: supagents.ScopeProject, CWD: cwd, Targets: []string{"CLAUD"}}
+	if _, err := supagents.Build(supagents.BuildOptions{Scope: supagents.ScopeProject, CWD: cwd, Targets: []string{"CLAUD"}}); err == nil {
 		t.Fatal("Build must fail on unknown target")
 	}
-	if res := supagents.Check(bad); len(res.FatalErrors) == 0 {
+	if _, err := supagents.Check(bad); err == nil {
 		t.Fatal("Check must fail on unknown target")
 	}
-	if res := supagents.List(bad); len(res.FatalErrors) == 0 {
+	if _, err := supagents.List(bad); err == nil {
 		t.Fatal("List must fail on unknown target")
 	}
-	if res := supagents.PlanClean(bad); !res.HasBlockers() {
+	if _, err := supagents.PlanClean(bad); err == nil {
 		t.Fatal("PlanClean must fail on unknown target")
 	}
-	initRes := supagents.InitSource(supagents.InitOptions{
+	initRes, err := supagents.InitSource(supagents.InitOptions{
 		Stem:    "reviewer.md",
 		Scope:   supagents.ScopeProject,
 		CWD:     cwd,
-		Targets: map[string]bool{"claude": true},
+		Targets: []string{"claude"},
 	})
-	if initRes.Err != nil || filepath.Base(initRes.Path) != "reviewer.md" {
-		t.Fatalf("InitSource(reviewer.md) = %+v, want success with reviewer.md", initRes)
+	if err != nil || filepath.Base(initRes.Path) != "reviewer.md" {
+		t.Fatalf("InitSource(reviewer.md) = (%+v, %v), want success with reviewer.md", initRes, err)
 	}
-	if badMD := supagents.InitSource(supagents.InitOptions{Stem: "BAD.md", Scope: supagents.ScopeProject, CWD: cwd}); badMD.Err == nil || badMD.Path != "BAD.md" {
-		t.Fatalf("InitSource(BAD.md) = %+v, want error with Path=BAD.md", badMD)
-	}
-
-	// Verify deprecated UnlinkOrphan remains functional in v4.
-	marker, err := render.MarkerLine("old.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	owned := writeSrc(t, cwd, "owned.md", "---\n"+marker+"\n---\nOwned.\n")
-	unowned := writeSrc(t, cwd, "unowned.md", "handwritten\n")
-	if err := supagents.UnlinkOrphan(unowned); err == nil {
-		t.Fatal("UnlinkOrphan must refuse unowned file")
-	}
-	if err := supagents.UnlinkOrphan(owned); err != nil {
-		t.Fatalf("UnlinkOrphan(owned) failed: %v", err)
+	if _, err := supagents.InitSource(supagents.InitOptions{Stem: "BAD.md", Scope: supagents.ScopeProject, CWD: cwd}); err == nil {
+		t.Fatal("InitSource(BAD.md) must fail")
 	}
 }

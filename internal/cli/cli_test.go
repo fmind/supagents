@@ -12,7 +12,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/fmind/supagents/v4/internal/cli"
+	"github.com/fmind/supagents/v5/internal/cli"
 )
 
 func TestMain(m *testing.M) {
@@ -54,7 +54,7 @@ func runInDir(t *testing.T, dir string, args ...string) (code int, stdout, stder
 	t.Helper()
 	t.Chdir(dir)
 	var out, errBuf bytes.Buffer
-	code = cli.Run(t.Context(), append([]string{"supagents"}, args...), strings.NewReader(""), &out, &errBuf, "4.0.0")
+	code = cli.Run(t.Context(), append([]string{"supagents"}, args...), strings.NewReader(""), &out, &errBuf, "5.0.0")
 	return code, out.String(), errBuf.String()
 }
 
@@ -70,7 +70,7 @@ func TestBareVersionAndHelp(t *testing.T) { //nolint:paralleltest // runInDir ca
 		}
 	}
 	code, out, errOut = runInDir(t, dir, "--version")
-	if code != 0 || strings.TrimSpace(out) != "supagents version 4.0.0" || errOut != "" {
+	if code != 0 || strings.TrimSpace(out) != "supagents version 5.0.0" || errOut != "" {
 		t.Fatalf("version got code=%d out=%q err=%q", code, out, errOut)
 	}
 	code, out, errOut = runInDir(t, dir, "--help")
@@ -138,6 +138,12 @@ func TestJSONWorkflowAcrossCommands(t *testing.T) { //nolint:paralleltest // run
 	if err := json.Unmarshal([]byte(out), &buildEnv); err != nil || buildEnv["command"] != "build" {
 		t.Fatalf("unexpected build JSON: %v %s", err, out)
 	}
+	if _, exists := buildEnv["obsolete"]; exists {
+		t.Fatalf("build --json must omit obsolete: %+v", buildEnv)
+	}
+	if _, exists := buildEnv["orphan_scan_skipped"]; exists {
+		t.Fatalf("build --json must omit orphan_scan_skipped: %+v", buildEnv)
+	}
 
 	code, out, _ = runInDir(t, dir, "check", "--project", "--strict", "--json")
 	if code != 0 {
@@ -149,6 +155,15 @@ func TestJSONWorkflowAcrossCommands(t *testing.T) { //nolint:paralleltest // run
 	}
 	if ok, _ := checkEnv["ok"].(bool); !ok {
 		t.Fatalf("unexpected check JSON: %+v", checkEnv)
+	}
+	if _, exists := checkEnv["dry_run"]; exists {
+		t.Fatalf("check --json must omit dry_run: %+v", checkEnv)
+	}
+	if _, exists := checkEnv["written"]; exists {
+		t.Fatalf("check --json must omit written: %+v", checkEnv)
+	}
+	if _, exists := checkEnv["changed"]; !exists {
+		t.Fatalf("check --json must emit changed: %+v", checkEnv)
 	}
 
 	if err := os.Remove(filepath.Join(dir, ".agents", "supagents", "reviewer.md")); err != nil {
@@ -164,6 +179,9 @@ func TestJSONWorkflowAcrossCommands(t *testing.T) { //nolint:paralleltest // run
 	}
 	if dryRun, _ := cleanEnv["dry_run"].(bool); !dryRun {
 		t.Fatalf("unexpected clean JSON: %+v", cleanEnv)
+	}
+	if errs, ok := cleanEnv["errors"].([]any); !ok || len(errs) != 0 {
+		t.Fatalf("clean --json must emit errors: [], got %#v", cleanEnv["errors"])
 	}
 }
 
@@ -205,13 +223,13 @@ func TestSignalExitCodesAndEmptyDiffJSON(t *testing.T) {
 	ctxInt, cancelInt := context.WithCancelCause(t.Context())
 	cancelInt(cli.ErrSIGINT)
 	var out, errBuf bytes.Buffer
-	if code := cli.Run(ctxInt, []string{"supagents", "list", "--project"}, strings.NewReader(""), &out, &errBuf, "4.0.0"); code != 130 {
+	if code := cli.Run(ctxInt, []string{"supagents", "list", "--project"}, strings.NewReader(""), &out, &errBuf, "5.0.0"); code != 130 {
 		t.Fatalf("SIGINT exit code = %d, want 130", code)
 	}
 
 	ctxTerm, cancelTerm := context.WithCancelCause(t.Context())
 	cancelTerm(cli.ErrSIGTERM)
-	if code := cli.Run(ctxTerm, []string{"supagents", "list", "--project"}, strings.NewReader(""), &out, &errBuf, "4.0.0"); code != 143 {
+	if code := cli.Run(ctxTerm, []string{"supagents", "list", "--project"}, strings.NewReader(""), &out, &errBuf, "5.0.0"); code != 143 {
 		t.Fatalf("SIGTERM exit code = %d, want 143", code)
 	}
 
@@ -385,7 +403,7 @@ func TestColorEnvControls(t *testing.T) {
 				t.Setenv(k, v)
 			}
 			var out, errBuf bytes.Buffer
-			code := cli.Run(t.Context(), append([]string{"supagents"}, tc.args...), strings.NewReader(""), &out, &errBuf, "4.0.0")
+			code := cli.Run(t.Context(), append([]string{"supagents"}, tc.args...), strings.NewReader(""), &out, &errBuf, "5.0.0")
 			if code != 0 {
 				t.Fatalf("%s exited %d: %s", tc.name, code, errBuf.String())
 			}
@@ -503,7 +521,7 @@ func TestJSONErrorEnvelopesAndForcedColorSanitization(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out, errBuf bytes.Buffer
-			code := cli.Run(t.Context(), append([]string{"supagents"}, tc.args...), strings.NewReader(""), &out, &errBuf, "4.0.0")
+			code := cli.Run(t.Context(), append([]string{"supagents"}, tc.args...), strings.NewReader(""), &out, &errBuf, "5.0.0")
 			if code != tc.wantExit || out.Len() != 0 {
 				t.Fatalf("%v got (code=%d, out=%q, err=%q), want exit %d and empty stdout", tc.args, code, out.String(), errBuf.String(), tc.wantExit)
 			}
@@ -523,7 +541,7 @@ func TestJSONErrorEnvelopesAndForcedColorSanitization(t *testing.T) {
 
 	// Flag value "--json" must NOT activate JSON error envelope.
 	var pOut, pErr bytes.Buffer
-	pCode := cli.Run(t.Context(), []string{"supagents", "build", "--source-dir", "--json", "extra"}, strings.NewReader(""), &pOut, &pErr, "4.0.0")
+	pCode := cli.Run(t.Context(), []string{"supagents", "build", "--source-dir", "--json", "extra"}, strings.NewReader(""), &pOut, &pErr, "5.0.0")
 	if pCode != 2 || pOut.Len() != 0 || !strings.HasPrefix(pErr.String(), "supagents: ") {
 		t.Fatalf("--source-dir --json got (%d, %q, %q), want plain exit 2", pCode, pOut.String(), pErr.String())
 	}
@@ -539,7 +557,7 @@ func TestJSONErrorEnvelopesAndForcedColorSanitization(t *testing.T) {
 	var dOut, dErr bytes.Buffer
 	t.Setenv("FORCE_COLOR", "1")
 	t.Setenv("NO_COLOR", "")
-	dCode := cli.Run(t.Context(), []string{"supagents", "build", "--project", "--diff", "--color=always"}, strings.NewReader(""), &dOut, &dErr, "4.0.0")
+	dCode := cli.Run(t.Context(), []string{"supagents", "build", "--project", "--diff", "--color=always"}, strings.NewReader(""), &dOut, &dErr, "5.0.0")
 	if dCode != 0 {
 		t.Fatalf("diff failed: %d %s", dCode, dErr.String())
 	}
@@ -573,13 +591,13 @@ func TestJSONErrorEnvelopesAndForcedColorSanitization(t *testing.T) {
 		emptyWork := t.TempDir()
 		t.Chdir(emptyWork)
 		var gOut, gErr bytes.Buffer
-		if gc := cli.Run(t.Context(), []string{"supagents", "build"}, devNull, &gOut, &gErr, "4.0.0"); gc != 0 {
+		if gc := cli.Run(t.Context(), []string{"supagents", "build"}, devNull, &gOut, &gErr, "5.0.0"); gc != 0 {
 			t.Fatalf("global build failed: %d %s", gc, gErr.String())
 		}
 		_ = os.Remove(gSrc)
 		gOut.Reset()
 		gErr.Reset()
-		if gc := cli.Run(t.Context(), []string{"supagents", "clean", "--json"}, devNull, &gOut, &gErr, "4.0.0"); gc != 1 || gOut.Len() != 0 || !strings.Contains(gErr.String(), `"error_code":"conflict"`) {
+		if gc := cli.Run(t.Context(), []string{"supagents", "clean", "--json"}, devNull, &gOut, &gErr, "5.0.0"); gc != 1 || gOut.Len() != 0 || !strings.Contains(gErr.String(), `"error_code":"conflict"`) {
 			t.Fatalf("clean with /dev/null stdin got (%d, %q, %q), want conflict refusal", gc, gOut.String(), gErr.String())
 		}
 	}
@@ -691,7 +709,7 @@ func TestCleanJSONWithTTYAndInteractivePrompts(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out, errBuf bytes.Buffer
-	if code := cli.Run(t.Context(), []string{"supagents", "build"}, strings.NewReader(""), &out, &errBuf, "4.0.0"); code != 0 {
+	if code := cli.Run(t.Context(), []string{"supagents", "build"}, strings.NewReader(""), &out, &errBuf, "5.0.0"); code != 0 {
 		t.Fatalf("global build failed: %d %s", code, errBuf.String())
 	}
 	if err := os.Remove(gSrc); err != nil {
@@ -701,7 +719,7 @@ func TestCleanJSONWithTTYAndInteractivePrompts(t *testing.T) {
 	// --json with TTY stdin must refuse immediately with pure JSON on stderr (no plain prompt).
 	out.Reset()
 	errBuf.Reset()
-	code := cli.Run(t.Context(), []string{"supagents", "clean", "--json"}, ttyReader{strings.NewReader("")}, &out, &errBuf, "4.0.0")
+	code := cli.Run(t.Context(), []string{"supagents", "clean", "--json"}, ttyReader{strings.NewReader("")}, &out, &errBuf, "5.0.0")
 	if code != 1 || out.Len() != 0 {
 		t.Fatalf("clean --json TTY got (code=%d, out=%q, err=%q)", code, out.String(), errBuf.String())
 	}
@@ -716,7 +734,7 @@ func TestCleanJSONWithTTYAndInteractivePrompts(t *testing.T) {
 	// Non-JSON interactive TTY: "n" aborts cleanly.
 	out.Reset()
 	errBuf.Reset()
-	code = cli.Run(t.Context(), []string{"supagents", "clean"}, ttyReader{strings.NewReader("n\n")}, &out, &errBuf, "4.0.0")
+	code = cli.Run(t.Context(), []string{"supagents", "clean"}, ttyReader{strings.NewReader("n\n")}, &out, &errBuf, "5.0.0")
 	if code != 1 || !strings.Contains(errBuf.String(), "Aborted.") {
 		t.Fatalf("interactive decline got (code=%d, err=%q)", code, errBuf.String())
 	}
@@ -730,7 +748,7 @@ func TestCleanJSONWithTTYAndInteractivePrompts(t *testing.T) {
 	ctxInt, cancelInt := context.WithCancelCause(t.Context())
 	promptWriter := &cancelOnPromptWriter{cancel: cancelInt}
 	out.Reset()
-	code = cli.Run(ctxInt, []string{"supagents", "clean"}, ttyReader{pr}, &out, promptWriter, "4.0.0")
+	code = cli.Run(ctxInt, []string{"supagents", "clean"}, ttyReader{pr}, &out, promptWriter, "5.0.0")
 	if !promptWriter.prompted || code != 130 {
 		t.Fatalf("interactive canceled clean got (prompted=%v, code=%d, err=%q), want prompted=true code=130", promptWriter.prompted, code, promptWriter.buf.String())
 	}
@@ -738,7 +756,7 @@ func TestCleanJSONWithTTYAndInteractivePrompts(t *testing.T) {
 	// Non-JSON interactive TTY: "y" removes the orphan.
 	out.Reset()
 	errBuf.Reset()
-	code = cli.Run(t.Context(), []string{"supagents", "clean"}, ttyReader{strings.NewReader("y\n")}, &out, &errBuf, "4.0.0")
+	code = cli.Run(t.Context(), []string{"supagents", "clean"}, ttyReader{strings.NewReader("y\n")}, &out, &errBuf, "5.0.0")
 	if code != 0 || !strings.Contains(out.String(), "removed") {
 		t.Fatalf("interactive confirm got (code=%d, out=%q, err=%q)", code, out.String(), errBuf.String())
 	}
@@ -751,7 +769,7 @@ func TestTTYJSONFormattingAndErrorClassification(t *testing.T) {
 	var ttyOut ttyBuffer
 	var errBuf bytes.Buffer
 	t.Setenv("TERM", "xterm-256color")
-	if code := cli.Run(t.Context(), []string{"supagents", "init", "reviewer", "--project", "-t", "claude", "--dry-run", "--json"}, strings.NewReader(""), &ttyOut, &errBuf, "4.0.0"); code != 0 {
+	if code := cli.Run(t.Context(), []string{"supagents", "init", "reviewer", "--project", "-t", "claude", "--dry-run", "--json"}, strings.NewReader(""), &ttyOut, &errBuf, "5.0.0"); code != 0 {
 		t.Fatalf("init TTY JSON failed: %d %s", code, errBuf.String())
 	}
 	if !strings.Contains(ttyOut.String(), "\n  \"ok\": true") {
@@ -760,7 +778,7 @@ func TestTTYJSONFormattingAndErrorClassification(t *testing.T) {
 	ttyOut.Reset()
 	errBuf.Reset()
 	t.Setenv("TERM", "dumb")
-	if code := cli.Run(t.Context(), []string{"supagents", "init", "reviewer", "--project", "-t", "claude", "--dry-run", "--json"}, strings.NewReader(""), &ttyOut, &errBuf, "4.0.0"); code != 0 {
+	if code := cli.Run(t.Context(), []string{"supagents", "init", "reviewer", "--project", "-t", "claude", "--dry-run", "--json"}, strings.NewReader(""), &ttyOut, &errBuf, "5.0.0"); code != 0 {
 		t.Fatalf("init TERM=dumb JSON failed: %d %s", code, errBuf.String())
 	}
 	if strings.Contains(ttyOut.String(), "\n  \"ok\"") {
@@ -775,7 +793,7 @@ func TestTTYJSONFormattingAndErrorClassification(t *testing.T) {
 	t.Chdir(overwriteDir)
 	var out bytes.Buffer
 	errBuf.Reset()
-	code := cli.Run(t.Context(), []string{"supagents", "clean", "--project", "--json"}, strings.NewReader(""), &out, &errBuf, "4.0.0")
+	code := cli.Run(t.Context(), []string{"supagents", "clean", "--project", "--json"}, strings.NewReader(""), &out, &errBuf, "5.0.0")
 	var env struct {
 		ErrorCode string `json:"error_code"`
 	}
@@ -786,7 +804,7 @@ func TestTTYJSONFormattingAndErrorClassification(t *testing.T) {
 	missingCfg := filepath.Join(overwriteDir, "missing.yaml")
 	out.Reset()
 	errBuf.Reset()
-	code = cli.Run(t.Context(), []string{"supagents", "list", "--project", "--json", "--config", missingCfg}, strings.NewReader(""), &out, &errBuf, "4.0.0")
+	code = cli.Run(t.Context(), []string{"supagents", "list", "--project", "--json", "--config", missingCfg}, strings.NewReader(""), &out, &errBuf, "5.0.0")
 	if err := json.Unmarshal(errBuf.Bytes(), &env); code != 1 || err != nil || env.ErrorCode != "not_found" {
 		t.Fatalf("missing config in 'overwrite' dir got (code=%d, err=%v, raw=%q), want not_found", code, err, errBuf.String())
 	}
@@ -801,7 +819,7 @@ func TestTTYJSONFormattingAndErrorClassification(t *testing.T) {
 	}
 	out.Reset()
 	errBuf.Reset()
-	code = cli.Run(t.Context(), []string{"supagents", "list", "--project", "--json", "--config", badCfg}, strings.NewReader(""), &out, &errBuf, "4.0.0")
+	code = cli.Run(t.Context(), []string{"supagents", "list", "--project", "--json", "--config", badCfg}, strings.NewReader(""), &out, &errBuf, "5.0.0")
 	if err := json.Unmarshal(errBuf.Bytes(), &env); code != 1 || err != nil || env.ErrorCode != "runtime_error" {
 		t.Fatalf("invalid config in 'not found' dir got (code=%d, err=%v, raw=%q), want runtime_error", code, err, errBuf.String())
 	}
@@ -810,12 +828,12 @@ func TestTTYJSONFormattingAndErrorClassification(t *testing.T) {
 	t.Chdir(notFoundDir)
 	out.Reset()
 	errBuf.Reset()
-	if code := cli.Run(t.Context(), []string{"supagents", "init", "reviewer", "--project", "-t", "claude", "--json"}, strings.NewReader(""), &out, &errBuf, "4.0.0"); code != 0 {
+	if code := cli.Run(t.Context(), []string{"supagents", "init", "reviewer", "--project", "-t", "claude", "--json"}, strings.NewReader(""), &out, &errBuf, "5.0.0"); code != 0 {
 		t.Fatalf("setup init failed: %d %s", code, errBuf.String())
 	}
 	out.Reset()
 	errBuf.Reset()
-	code = cli.Run(t.Context(), []string{"supagents", "init", "reviewer", "--project", "-t", "claude", "--json"}, strings.NewReader(""), &out, &errBuf, "4.0.0")
+	code = cli.Run(t.Context(), []string{"supagents", "init", "reviewer", "--project", "-t", "claude", "--json"}, strings.NewReader(""), &out, &errBuf, "5.0.0")
 	if err := json.Unmarshal(errBuf.Bytes(), &env); code != 1 || err != nil || env.ErrorCode != "conflict" {
 		t.Fatalf("init existing in 'not found' dir got (code=%d, err=%v, raw=%q), want conflict", code, err, errBuf.String())
 	}
@@ -827,7 +845,7 @@ func TestTTYJSONFormattingAndErrorClassification(t *testing.T) {
 		}
 		out.Reset()
 		errBuf.Reset()
-		code = cli.Run(t.Context(), []string{"supagents", "init", "linked", "--project", "-t", "claude", "--force", "--json"}, strings.NewReader(""), &out, &errBuf, "4.0.0")
+		code = cli.Run(t.Context(), []string{"supagents", "init", "linked", "--project", "-t", "claude", "--force", "--json"}, strings.NewReader(""), &out, &errBuf, "5.0.0")
 		if err := json.Unmarshal(errBuf.Bytes(), &env); code != 1 || err != nil || env.ErrorCode != "conflict" {
 			t.Fatalf("init symlink in 'not found' dir got (code=%d, err=%v, raw=%q), want conflict", code, err, errBuf.String())
 		}
@@ -840,7 +858,7 @@ func TestTTYJSONFormattingAndErrorClassification(t *testing.T) {
 	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
 		out.Reset()
 		errBuf.Reset()
-		if code := cli.Run(t.Context(), []string{"supagents", "build", "--project", "--json"}, strings.NewReader(""), &out, &errBuf, "4.0.0"); code != 0 {
+		if code := cli.Run(t.Context(), []string{"supagents", "build", "--project", "--json"}, strings.NewReader(""), &out, &errBuf, "5.0.0"); code != 0 {
 			t.Fatalf("setup build failed: %d %s", code, errBuf.String())
 		}
 		claudeOut := filepath.Join(notFoundDir, ".claude", "agents", "reviewer.md")
@@ -850,7 +868,7 @@ func TestTTYJSONFormattingAndErrorClassification(t *testing.T) {
 		t.Cleanup(func() { _ = os.Chmod(claudeOut, 0o600) })
 		out.Reset()
 		errBuf.Reset()
-		code = cli.Run(t.Context(), []string{"supagents", "build", "--project", "--json"}, strings.NewReader(""), &out, &errBuf, "4.0.0")
+		code = cli.Run(t.Context(), []string{"supagents", "build", "--project", "--json"}, strings.NewReader(""), &out, &errBuf, "5.0.0")
 		if err := json.Unmarshal(errBuf.Bytes(), &env); code != 1 || err != nil || env.ErrorCode != "io_error" {
 			t.Fatalf("build EACCES in 'not found' dir got (code=%d, err=%v, raw=%q), want io_error", code, err, errBuf.String())
 		}
@@ -866,7 +884,7 @@ func TestTTYJSONFormattingAndErrorClassification(t *testing.T) {
 		t.Cleanup(func() { _ = os.Chmod(claudeDir, 0o700) })
 		out.Reset()
 		errBuf.Reset()
-		code = cli.Run(t.Context(), []string{"supagents", "clean", "--project", "--json"}, strings.NewReader(""), &out, &errBuf, "4.0.0")
+		code = cli.Run(t.Context(), []string{"supagents", "clean", "--project", "--json"}, strings.NewReader(""), &out, &errBuf, "5.0.0")
 		if err := json.Unmarshal(errBuf.Bytes(), &env); code != 1 || err != nil || env.ErrorCode != "io_error" {
 			t.Fatalf("clean EACCES in 'not found' dir got (code=%d, err=%v, raw=%q), want io_error", code, err, errBuf.String())
 		}
@@ -910,6 +928,11 @@ func TestJSONEmptyColorPrescanListWarningsAndSummary(t *testing.T) { //nolint:pa
 		t.Fatalf("list --json failed: %d %s", code, errOut)
 	}
 	var cleanList struct {
+		Items []struct {
+			Source string `json:"source"`
+			Target string `json:"target"`
+			Output string `json:"output"`
+		} `json:"items"`
 		Warnings []struct {
 			Source  string `json:"source"`
 			Message string `json:"message"`
@@ -917,6 +940,9 @@ func TestJSONEmptyColorPrescanListWarningsAndSummary(t *testing.T) { //nolint:pa
 	}
 	if err := json.Unmarshal([]byte(out), &cleanList); err != nil || cleanList.Warnings == nil || len(cleanList.Warnings) != 0 {
 		t.Fatalf("clean list --json warnings = %#v (err=%v, raw=%q), want empty array", cleanList.Warnings, err, out)
+	}
+	if len(cleanList.Items) != 1 || cleanList.Items[0].Source != srcPath {
+		t.Fatalf("list --json items[].source = %#v, want full path %q", cleanList.Items, srcPath)
 	}
 
 	// build text summary omits obsolete; check text summary retains obsolete.

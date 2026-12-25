@@ -1,4 +1,4 @@
-module github.com/fmind/supagents/v4
+module github.com/fmind/supagents/v5
 
 go 1.27
 

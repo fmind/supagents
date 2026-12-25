@@ -9,9 +9,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/fmind/supagents/v4/internal/fsutil"
-	"github.com/fmind/supagents/v4/internal/render"
-	"github.com/fmind/supagents/v4/internal/sources"
+	"github.com/fmind/supagents/v5/internal/fsutil"
+	"github.com/fmind/supagents/v5/internal/render"
+	"github.com/fmind/supagents/v5/internal/sources"
 )
 
 // CleanPlan holds orphaned outputs and any blockers preventing cleanup.
@@ -46,10 +46,11 @@ func (p CleanPlan) Unlink(path string) error {
 }
 
 // PlanClean gathers orphaned marker-bearing files alongside any blocking diagnostics.
-func PlanClean(opts Options) CleanPlan {
-	resolved, err := resolveOpts(opts)
+// Precondition failures (config, scope, cwd, or unknown targets) return a non-nil error.
+func PlanClean(opts Options) (CleanPlan, error) {
+	resolved, err := resolveOpts(opts, true, false)
 	if err != nil {
-		return CleanPlan{FatalErrors: []PathError{{Path: "", Message: err.Error(), Err: err}}}
+		return CleanPlan{}, err
 	}
 	rawSources, partialPaths, planned, fatal := collectAndPlanPaths(resolved, true)
 	pubSources, plans := compilePlans(rawSources, planned)
@@ -57,27 +58,19 @@ func PlanClean(opts Options) CleanPlan {
 	fatal = append(fatal, checkPlanCollisions(plans, inputs, nil)...)
 	plan := CleanPlan{Sources: pubSources, FatalErrors: fatal}
 	if plan.HasBlockers() {
-		return plan
+		return plan, nil
 	}
 	orphans, orphanRoots, scanErr := scanOrphans(rawSources, partialPaths, planned, resolved)
 	if scanErr != nil {
 		plan.FatalErrors = []PathError{*scanErr}
-		return plan
+		return plan, nil //nolint:nilerr // per-path scan diagnostics belong in FatalErrors, not precondition error
 	}
 	plan.Orphans = orphans
 	plan.orphanRoots = orphanRoots
-	return plan
+	return plan, nil
 }
 
-// UnlinkOrphan re-verifies the ownership marker on path and removes it through
-// the same os.OpenRoot directory handle.
-//
-// Deprecated: Use [CleanPlan.Unlink] instead.
-func UnlinkOrphan(path string) error {
-	return fsutil.RemoveCheckedRegular(path, checkOwnedContent)
-}
-
-func planAllExpectedPaths(rawSources []*sources.Source, partialPaths []string, planned []plannedPath, opts Options) *pathIndex {
+func planAllExpectedPaths(rawSources []*sources.Source, partialPaths []string, planned []plannedPath, opts resolvedOptions) *pathIndex {
 	expected := newPathIndex(len(planned) + len(rawSources) + len(partialPaths))
 	for _, p := range planned {
 		if res, err := fsutil.ResolvePath(p.outputPath); err == nil {
@@ -88,20 +81,20 @@ func planAllExpectedPaths(rawSources []*sources.Source, partialPaths []string, p
 		if res, err := fsutil.ResolvePath(src.Path); err == nil {
 			expected.add(res)
 		}
-		if opts.Targets == nil {
+		if opts.targets == nil {
 			continue
 		}
 		// Protect active outputs emitted by sibling targets sharing a scanned directory.
 		// Skip unresolvable directives because they cannot correspond to a valid emitted file.
 		for tname, block := range src.Targets {
-			if opts.Targets[tname] {
+			if opts.targets[tname] {
 				continue
 			}
-			tc, ok := opts.Config.Target(tname)
+			tc, ok := opts.config.Target(tname)
 			if !ok {
 				continue
 			}
-			outPath, err := resolveOutputPath(src, tc, opts.Scope, opts.CWD, block)
+			outPath, err := resolveOutputPath(src, tc, opts.scope, opts.cwd, block)
 			if err != nil {
 				continue
 			}
@@ -118,28 +111,28 @@ func planAllExpectedPaths(rawSources []*sources.Source, partialPaths []string, p
 	return expected
 }
 
-func scanOrphans(rawSources []*sources.Source, partialPaths []string, planned []plannedPath, opts Options) ([]string, map[string]string, *PathError) {
+func scanOrphans(rawSources []*sources.Source, partialPaths []string, planned []plannedPath, opts resolvedOptions) ([]string, map[string]string, *PathError) {
 	expected := planAllExpectedPaths(rawSources, partialPaths, planned, opts)
-	scopeDir, err := ScopeRootDir(opts.Scope, opts.CWD)
+	scopeDir, err := scopeRootDir(opts.scope, opts.cwd)
 	if err != nil {
-		return nil, nil, &PathError{Path: opts.CWD, Message: err.Error(), Err: err}
+		return nil, nil, &PathError{Path: opts.cwd, Message: err.Error(), Err: err}
 	}
 	orphans := make(map[string]string)
 	orphanRoots := make(map[string]string)
-	for _, tname := range opts.Config.TargetNames() {
-		if opts.Targets != nil && !opts.Targets[tname] {
+	for _, tname := range opts.config.TargetNames() {
+		if opts.targets != nil && !opts.targets[tname] {
 			continue
 		}
-		tc, _ := opts.Config.Target(tname)
-		outDir, err := OutputDir(tc, opts.Scope, opts.CWD)
+		tc, _ := opts.config.Target(tname)
+		outDir, err := outputDir(tc, opts.scope, opts.cwd)
 		if err != nil {
 			rawDir := tc.ProjectPath
-			if opts.Scope == ScopeGlobal {
+			if opts.scope == ScopeGlobal {
 				rawDir = tc.GlobalPath
 			}
 			return nil, nil, &PathError{Path: rawDir, Message: err.Error(), Err: err}
 		}
-		allowSymlinkDir := opts.Scope != ScopeProject || opts.Config.IsExplicitProject(tname)
+		allowSymlinkDir := opts.scope != ScopeProject || opts.config.isExplicitProject(tname)
 		if scanErr := scanTargetDir(outDir, tc, scopeDir, expected, orphans, orphanRoots, allowSymlinkDir); scanErr != nil {
 			return nil, nil, scanErr
 		}

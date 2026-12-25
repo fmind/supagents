@@ -59,7 +59,8 @@ func TestClaimCLIJSONAndEnvOverrides(t *testing.T) {
 		cfg := filepath.Join(dir, "custom.yaml")
 		srcDir := filepath.Join(dir, "sources")
 		writeClaimFile(c, cfg, "targets:\n  CLAUDE:\n    project_path: custom_claude\n")
-		writeClaimFile(c, filepath.Join(srcDir, "agent.md"), "---\nname: agent\nCLAUDE: {}\n---\nBody.\n")
+		srcFile := filepath.Join(srcDir, "agent.md")
+		writeClaimFile(c, srcFile, "---\nname: agent\nCLAUDE: {}\n---\nBody.\n")
 
 		env := []string{
 			"SUPAGENTS_CONFIG=" + cfg,
@@ -90,6 +91,18 @@ func TestClaimCLIJSONAndEnvOverrides(t *testing.T) {
 			c.Fatalf("unexpected error envelope: %+v", errEnv)
 		}
 
+		emptyColorRes := runCLI(c, dir, env, "list", "--project", "--json", "--color=")
+		if emptyColorRes.code != 2 || emptyColorRes.stdout != "" {
+			c.Fatalf("empty --color= with --json got code=%d stdout=%q stderr=%q", emptyColorRes.code, emptyColorRes.stdout, emptyColorRes.stderr)
+		}
+		var colorErrEnv map[string]any
+		if err := json.Unmarshal([]byte(emptyColorRes.stderr), &colorErrEnv); err != nil {
+			c.Fatalf("invalid stderr JSON for empty --color=: %v\n%s", err, emptyColorRes.stderr)
+		}
+		if colorErrEnv["error_code"] != "usage_error" {
+			c.Fatalf("unexpected empty --color= error envelope: %+v", colorErrEnv)
+		}
+
 		res := runCLI(c, dir, env, "build", "--project", "--strict", "--json")
 		if res.code != 0 {
 			c.Fatalf("build exit %d: %s", res.code, res.stderr)
@@ -109,26 +122,85 @@ func TestClaimCLIJSONAndEnvOverrides(t *testing.T) {
 		if !strings.Contains(first, "custom_claude") {
 			c.Fatalf("env override ignored: %+v", written)
 		}
+		if _, exists := payload["obsolete"]; exists {
+			c.Fatalf("build --json must omit obsolete: %+v", payload)
+		}
+		if _, exists := payload["orphan_scan_skipped"]; exists {
+			c.Fatalf("build --json must omit orphan_scan_skipped: %+v", payload)
+		}
 
-		for _, tc := range []struct {
-			cmd  string
-			args []string
-		}{
-			{"list", []string{"list", "--project", "--json"}},
-			{"check", []string{"check", "--project", "--strict", "--json"}},
-			{"clean", []string{"clean", "--project", "--dry-run", "--json"}},
-		} {
-			r := runCLI(c, dir, env, tc.args...)
-			if r.code != 0 {
-				c.Fatalf("%s exit %d: %s", tc.cmd, r.code, r.stderr)
+		listRes := runCLI(c, dir, env, "list", "--project", "--json")
+		if listRes.code != 0 {
+			c.Fatalf("list exit %d: %s", listRes.code, listRes.stderr)
+		}
+		var listEnv map[string]any
+		if err := json.Unmarshal([]byte(listRes.stdout), &listEnv); err != nil {
+			c.Fatalf("list invalid JSON: %v\n%s", err, listRes.stdout)
+		}
+		if ok, _ := listEnv["ok"].(bool); !ok || listEnv["command"] != "list" || listEnv["scope"] != "project" {
+			c.Fatalf("list unexpected JSON envelope: %+v", listEnv)
+		}
+		items, _ := listEnv["items"].([]any)
+		if len(items) != 1 {
+			c.Fatalf("list items = %+v, want 1", items)
+		}
+		item, _ := items[0].(map[string]any)
+		if item["source"] != srcFile {
+			c.Fatalf("list items[0].source = %v, want %q", item["source"], srcFile)
+		}
+		if warns, ok := listEnv["warnings"].([]any); !ok || len(warns) != 0 {
+			c.Fatalf("list warnings = %#v, want empty array", listEnv["warnings"])
+		}
+
+		checkRes := runCLI(c, dir, env, "check", "--project", "--strict", "--json")
+		if checkRes.code != 0 {
+			c.Fatalf("check exit %d: %s", checkRes.code, checkRes.stderr)
+		}
+		var checkEnv map[string]any
+		if err := json.Unmarshal([]byte(checkRes.stdout), &checkEnv); err != nil {
+			c.Fatalf("check invalid JSON: %v\n%s", err, checkRes.stdout)
+		}
+		if ok, _ := checkEnv["ok"].(bool); !ok || checkEnv["command"] != "check" || checkEnv["scope"] != "project" {
+			c.Fatalf("check unexpected JSON envelope: %+v", checkEnv)
+		}
+		if _, exists := checkEnv["dry_run"]; exists {
+			c.Fatalf("check --json must omit dry_run: %+v", checkEnv)
+		}
+		if _, exists := checkEnv["written"]; exists {
+			c.Fatalf("check --json must omit written: %+v", checkEnv)
+		}
+		for _, field := range []string{"changed", "unchanged", "obsolete", "orphan_scan_skipped"} {
+			if _, exists := checkEnv[field]; !exists {
+				c.Fatalf("check --json missing %q: %+v", field, checkEnv)
 			}
-			var envMap map[string]any
-			if err := json.Unmarshal([]byte(r.stdout), &envMap); err != nil {
-				c.Fatalf("%s invalid JSON: %v\n%s", tc.cmd, err, r.stdout)
-			}
-			if ok, _ := envMap["ok"].(bool); !ok || envMap["command"] != tc.cmd || envMap["scope"] != "project" {
-				c.Fatalf("%s unexpected JSON envelope: %+v", tc.cmd, envMap)
-			}
+		}
+
+		cleanRes := runCLI(c, dir, env, "clean", "--project", "--dry-run", "--json")
+		if cleanRes.code != 0 {
+			c.Fatalf("clean exit %d: %s", cleanRes.code, cleanRes.stderr)
+		}
+		var cleanEnv map[string]any
+		if err := json.Unmarshal([]byte(cleanRes.stdout), &cleanEnv); err != nil {
+			c.Fatalf("clean invalid JSON: %v\n%s", err, cleanRes.stdout)
+		}
+		if ok, _ := cleanEnv["ok"].(bool); !ok || cleanEnv["command"] != "clean" || cleanEnv["scope"] != "project" {
+			c.Fatalf("clean unexpected JSON envelope: %+v", cleanEnv)
+		}
+		if errs, ok := cleanEnv["errors"].([]any); !ok || len(errs) != 0 {
+			c.Fatalf("clean errors = %#v, want empty array", cleanEnv["errors"])
+		}
+
+		writeClaimFile(c, srcFile, "---\nname: agent\nCLAUDE: {}\nCLAUD: {}\n---\nBody.\n")
+		warnListRes := runCLI(c, dir, env, "list", "--project", "--json")
+		if warnListRes.code != 0 {
+			c.Fatalf("list with warning exit %d: %s", warnListRes.code, warnListRes.stderr)
+		}
+		var warnListEnv map[string]any
+		if err := json.Unmarshal([]byte(warnListRes.stdout), &warnListEnv); err != nil {
+			c.Fatalf("warn list invalid JSON: %v\n%s", err, warnListRes.stdout)
+		}
+		if warns, ok := warnListEnv["warnings"].([]any); !ok || len(warns) != 1 {
+			c.Fatalf("warn list warnings = %#v, want 1 warning", warnListEnv["warnings"])
 		}
 	})
 }

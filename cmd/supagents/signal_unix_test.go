@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fmind/supagents/v4/internal/cli"
+	"github.com/fmind/supagents/v5/internal/cli"
 )
 
 func TestEffectiveVersionAndSignalContext(t *testing.T) { //nolint:paralleltest // sends process signals to current pid

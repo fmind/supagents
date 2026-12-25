@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fmind/supagents/v4/internal/fsutil"
-	"github.com/fmind/supagents/v4/internal/sources"
+	"github.com/fmind/supagents/v5/internal/fsutil"
+	"github.com/fmind/supagents/v5/internal/sources"
 )
 
 func writeFile(t *testing.T, dir, name, content string) string {

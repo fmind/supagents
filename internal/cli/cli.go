@@ -9,13 +9,14 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
 	"github.com/urfave/cli/v3"
 
-	supagents "github.com/fmind/supagents/v4"
-	"github.com/fmind/supagents/v4/internal/fsutil"
+	supagents "github.com/fmind/supagents/v5"
+	"github.com/fmind/supagents/v5/internal/fsutil"
 )
 
 const (
@@ -50,7 +51,7 @@ type runContext struct {
 	config             *supagents.Config
 	scope              supagents.Scope
 	explicitScope      bool
-	targets            map[string]bool
+	targets            []string
 	sourceDir          string
 	effectiveSourceDir string
 	cwd                string
@@ -516,6 +517,30 @@ func resolveScope(c *cli.Command, cwd string) (supagents.Scope, bool, error) {
 	return supagents.DetectScope(cwd), false, nil
 }
 
+func validateTargetFlags(cfg *supagents.Config, raw []string) ([]string, error) {
+	out := make([]string, 0, len(raw))
+	seen := make(map[string]bool, len(raw))
+	var unknown []string
+	for _, t := range raw {
+		upper := strings.ToUpper(t)
+		if _, ok := cfg.Target(upper); !ok {
+			if !slices.Contains(unknown, upper) {
+				unknown = append(unknown, upper)
+			}
+			continue
+		}
+		if !seen[upper] {
+			seen[upper] = true
+			out = append(out, upper)
+		}
+	}
+	if len(unknown) > 0 {
+		slices.Sort(unknown)
+		return nil, fmt.Errorf("unknown target(s): %s. Known: %s", strings.Join(unknown, ", "), strings.Join(cfg.TargetNames(), ", "))
+	}
+	return out, nil
+}
+
 func prepare(c *cli.Command, stdin io.Reader, stdout, stderr io.Writer) (*runContext, error) {
 	rawCfg, err := validatePathFlag(c, "config")
 	if err != nil {
@@ -535,7 +560,7 @@ func prepare(c *cli.Command, stdin io.Reader, stdout, stderr io.Writer) (*runCon
 	}
 	var resolvedSrc string
 	if rawSrc != "" {
-		resolvedSrc, err = supagents.ExpandPath(rawSrc)
+		resolvedSrc, err = fsutil.ExpandUser(rawSrc)
 		if err != nil {
 			return nil, cli.Exit(fmt.Errorf("source directory cannot be expanded: %w", err), exitUsage)
 		}
@@ -544,9 +569,9 @@ func prepare(c *cli.Command, stdin io.Reader, stdout, stderr io.Writer) (*runCon
 	if err != nil {
 		return nil, cliError{code: classifyErrorCode(err, err.Error()), exitCode: exitFail, msg: err.Error()}
 	}
-	var targets map[string]bool
+	var targets []string
 	if rawTargets := c.StringSlice("target"); len(rawTargets) > 0 {
-		targets, err = cfg.ResolveTargets(rawTargets)
+		targets, err = validateTargetFlags(cfg, rawTargets)
 		if err != nil {
 			return nil, cli.Exit(err, exitUsage)
 		}

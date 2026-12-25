@@ -11,8 +11,8 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 
-	supagents "github.com/fmind/supagents/v4"
-	"github.com/fmind/supagents/v4/internal/frontmatter"
+	supagents "github.com/fmind/supagents/v5"
+	"github.com/fmind/supagents/v5/internal/frontmatter"
 )
 
 func parseSkillFrontmatter(t *testing.T, path string) (map[string]any, string) {
@@ -162,15 +162,15 @@ func TestPluginManifests(t *testing.T) {
 func TestDocumentedReviewerCompilesForAllTargets(t *testing.T) {
 	t.Parallel()
 	cwd := t.TempDir()
-	res := supagents.Build(supagents.Options{
+	res, err := supagents.Build(supagents.BuildOptions{
 		Scope:     supagents.ScopeProject,
 		Config:    supagents.DefaultConfig(),
 		CWD:       cwd,
 		SourceDir: "examples",
 		Strict:    true,
 	})
-	if len(res.FatalErrors) > 0 || res.ErrorCount() > 0 || res.WarningCount() > 0 {
-		t.Fatalf("examples/reviewer.md failed to compile cleanly: %+v", res)
+	if err != nil || len(res.FatalErrors) > 0 || res.ErrorCount() > 0 || res.WarningCount() > 0 {
+		t.Fatalf("examples/reviewer.md failed to compile cleanly: err=%v res=%+v", err, res)
 	}
 	if len(res.Plans) != 13 {
 		t.Fatalf("got %d plans, want 13", len(res.Plans))
@@ -211,13 +211,13 @@ func TestDocumentedReviewerCompilesForAllTargets(t *testing.T) {
 			}
 		}
 	}
-	checked := supagents.Check(supagents.Options{
+	checked, err := supagents.Check(supagents.Options{
 		Scope:     supagents.ScopeProject,
 		Config:    supagents.DefaultConfig(),
 		CWD:       cwd,
 		SourceDir: "examples",
 	})
-	if len(checked.Written) != 0 || len(checked.Orphans) != 0 {
-		t.Fatalf("expected idempotent check, got %+v", checked)
+	if err != nil || len(checked.Changed) != 0 || len(checked.Obsolete) != 0 {
+		t.Fatalf("expected idempotent check, err=%v got %+v", err, checked)
 	}
 }

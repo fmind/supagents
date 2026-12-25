@@ -9,7 +9,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	supagents "github.com/fmind/supagents/v4"
+	supagents "github.com/fmind/supagents/v5"
 )
 
 func TestDefaultTargets(t *testing.T) {
@@ -76,17 +76,57 @@ func TestLoadConfigOverridesAndValidation(t *testing.T) {
 	if claude.GlobalPath != "/custom/claude" || claude.ProjectPath != ".claude/agents" {
 		t.Fatalf("unexpected CLAUDE config: %+v", claude)
 	}
-	if cfg.IsExplicitProject("CLAUDE") {
-		t.Fatal("global_path override must not mark project_path explicit")
-	}
 
-	projPath := filepath.Join(dir, "proj.yaml")
-	if err := os.WriteFile(projPath, []byte("targets:\n  claude:\n    project_path: .claude/agents\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	projCfg, err := supagents.LoadConfig(projPath)
-	if err != nil || !projCfg.IsExplicitProject("CLAUDE") {
-		t.Fatalf("expected explicit project target, err=%v", err)
+	// Verify explicit project_path in config permits a symlinked output dir, while global-only override refuses it.
+	if runtime.GOOS != "windows" {
+		base := t.TempDir()
+		realOut := filepath.Join(base, "real-out")
+		if err := os.MkdirAll(realOut, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		repo := filepath.Join(base, "repo")
+		if err := os.MkdirAll(filepath.Join(repo, ".claude"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(realOut, filepath.Join(repo, ".claude", "agents")); err != nil {
+			t.Fatal(err)
+		}
+		srcDir := filepath.Join(repo, ".agents", "supagents")
+		if err := os.MkdirAll(srcDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(srcDir, "agent.md"), []byte("---\nname: agent\nCLAUDE: {}\n---\nBody.\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		globalOnlyRes, err := supagents.Build(supagents.BuildOptions{Scope: supagents.ScopeProject, Config: cfg, CWD: repo})
+		if err != nil || globalOnlyRes.ErrorCount() == 0 {
+			t.Fatalf("global_path-only override must refuse symlinked project output dir: err=%v res=%+v", err, globalOnlyRes)
+		}
+		projPath := filepath.Join(dir, "proj.yaml")
+		if err := os.WriteFile(projPath, []byte("targets:\n  claude:\n    project_path: .claude/agents\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		projCfg, err := supagents.LoadConfig(projPath)
+		if err != nil {
+			t.Fatalf("LoadConfig(proj.yaml): %v", err)
+		}
+		// Inside-scope explicit symlink target fails EscapesScope only when escaping; here realOut is outside repo so check stays rejected.
+		inScopeOut := filepath.Join(repo, "shared-agents")
+		if err := os.MkdirAll(inScopeOut, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Remove(filepath.Join(repo, ".claude", "agents"))
+		if err := os.Symlink(inScopeOut, filepath.Join(repo, ".claude", "agents")); err != nil {
+			t.Fatal(err)
+		}
+		globalInScope, err := supagents.Build(supagents.BuildOptions{Scope: supagents.ScopeProject, Config: cfg, CWD: repo})
+		if err != nil || globalInScope.ErrorCount() == 0 {
+			t.Fatalf("global_path-only override must refuse in-scope symlinked project dir: err=%v res=%+v", err, globalInScope)
+		}
+		explicitInScope, err := supagents.Build(supagents.BuildOptions{Scope: supagents.ScopeProject, Config: projCfg, CWD: repo})
+		if err != nil || explicitInScope.ErrorCount() > 0 || len(explicitInScope.Written) != 1 {
+			t.Fatalf("explicit project_path should allow in-scope symlinked project dir: err=%v res=%+v", err, explicitInScope)
+		}
 	}
 
 	badCases := []struct {
@@ -196,36 +236,54 @@ func TestDetectScopeFailClosed(t *testing.T) {
 	}
 }
 
-func TestOutputDirLazyHomeExpansion(t *testing.T) {
+func TestTargetConfigValidateIsPureAndLazyHomeExpansion(t *testing.T) {
+	tc := supagents.TargetConfig{GlobalPath: "~/.foo", ProjectPath: ".foo"}
+	if err := tc.Validate(); err != nil {
+		t.Fatalf("Validate failed: %v", err)
+	}
+	if tc.FilenameSuffix != "" || tc.Format != "" || tc.BodyKey != "" {
+		t.Fatalf("Validate mutated receiver: %+v", tc)
+	}
+
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	tc := supagents.TargetConfig{GlobalPath: "~/.foo", ProjectPath: ".foo"}
-	got, err := supagents.OutputDir(tc, supagents.ScopeGlobal, t.TempDir())
-	if err != nil || got != filepath.Join(home, ".foo") {
-		t.Fatalf("global OutputDir = (%q, %v)", got, err)
+	cfg, err := supagents.NewConfig(map[string]supagents.TargetConfig{"FOO": tc})
+	if err != nil {
+		t.Fatalf("NewConfig failed: %v", err)
+	}
+	foo, ok := cfg.Target("FOO")
+	if !ok || foo.FilenameSuffix != ".md" || foo.Format != supagents.FormatMarkdown || foo.BodyKey != "developer_instructions" {
+		t.Fatalf("NewConfig did not fill defaults: ok=%v foo=%+v", ok, foo)
+	}
+	srcDir := filepath.Join(home, ".agents", "supagents")
+	if err := os.MkdirAll(srcDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "agent.md"), []byte("---\nname: agent\nFOO: {}\n---\nBody.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	listed, err := supagents.List(supagents.Options{Scope: supagents.ScopeGlobal, Config: cfg, CWD: t.TempDir()})
+	if err != nil || len(listed.Plans) != 1 || listed.Plans[0].OutputPath != filepath.Join(home, ".foo", "agent.md") {
+		t.Fatalf("global List = (err=%v, plans=%+v)", err, listed.Plans)
 	}
 }
 
 func TestInvalidScopeAndTargetNameFailClosed(t *testing.T) {
 	t.Parallel()
 	cwd := t.TempDir()
-	tc := supagents.TargetConfig{GlobalPath: "~/.foo", ProjectPath: ".foo"}
 	for _, bad := range []supagents.Scope{"PROJECT", "local", "global "} {
-		if _, err := supagents.ScopeRootDir(bad, cwd); err == nil {
-			t.Errorf("ScopeRootDir(%q) should fail", bad)
-		}
 		if _, err := supagents.SourceRoot(bad, cwd); err == nil {
 			t.Errorf("SourceRoot(%q) should fail", bad)
 		}
-		if _, err := supagents.OutputDir(tc, bad, cwd); err == nil {
-			t.Errorf("OutputDir(%q) should fail", bad)
+		if _, err := supagents.List(supagents.Options{Scope: bad, CWD: cwd}); err == nil {
+			t.Errorf("List(%q) should fail", bad)
 		}
 	}
 	for _, badName := range []string{"EVIL\nTOOL", "BAD NAME", " CLAUDE", "CLAUDE\x1b"} {
 		if _, err := supagents.NewConfig(map[string]supagents.TargetConfig{
 			badName: {GlobalPath: "~/.x", ProjectPath: ".x"},
-		}, nil); err == nil {
+		}); err == nil {
 			t.Errorf("NewConfig(%q) should fail", badName)
 		}
 	}

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fmind/supagents/v4/internal/fsutil"
+	"github.com/fmind/supagents/v5/internal/fsutil"
 )
 
 func TestExpandUser(t *testing.T) {
@@ -212,7 +212,7 @@ func TestReadRegularUTF8FileTooLarge(t *testing.T) {
 	}
 }
 
-func TestAtomicWriteInScopeAndRemoveCheckedRegular(t *testing.T) {
+func TestAtomicWriteInScopeAndRemoveCheckedRegularInScope(t *testing.T) {
 	t.Parallel()
 	scope := t.TempDir()
 	target := filepath.Join(scope, ".claude", "agents", "agent.md")
@@ -221,13 +221,16 @@ func TestAtomicWriteInScopeAndRemoveCheckedRegular(t *testing.T) {
 	if err != nil || !changed {
 		t.Fatalf("AtomicWriteInScope = (%v, %v)", changed, err)
 	}
-	if err := fsutil.RemoveCheckedRegular(target, func(content string) error {
+	if err := fsutil.RemoveCheckedRegularInScope("", target, func(string) error { return nil }); err == nil {
+		t.Fatal("RemoveCheckedRegularInScope with empty scopeDir must fail closed")
+	}
+	if err := fsutil.RemoveCheckedRegularInScope(scope, target, func(content string) error {
 		if content != "owned\n" {
 			return errors.New("unexpected content")
 		}
 		return nil
 	}); err != nil {
-		t.Fatalf("RemoveCheckedRegular failed: %v", err)
+		t.Fatalf("RemoveCheckedRegularInScope failed: %v", err)
 	}
 	if _, err := os.Stat(target); !os.IsNotExist(err) {
 		t.Fatalf("expected file removed, stat err=%v", err)

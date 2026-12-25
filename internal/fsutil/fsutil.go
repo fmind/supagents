@@ -171,31 +171,12 @@ func ReadRegularUTF8InScope(scopeDir, path string) (string, error) {
 	return scopeRoot.ReadRegularUTF8(path)
 }
 
-// RemoveCheckedRegular verifies path is a regular UTF-8 file passing check and
-// removes it through the same os.OpenRoot directory handle.
-func RemoveCheckedRegular(path string, check func(content string) error) error {
-	dir := filepath.Dir(path)
-	base := filepath.Base(path)
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = root.Close() }()
-	content, err := readRegularUTF8Root(root, base, path)
-	if err != nil {
-		return err
-	}
-	if err := check(content); err != nil {
-		return err
-	}
-	return root.Remove(base)
-}
-
 // RemoveCheckedRegularInScope verifies path is a regular UTF-8 file passing check
 // and removes it through an os.OpenRoot handle pinned to scopeDir.
+// Empty scopeDir fails closed.
 func RemoveCheckedRegularInScope(scopeDir, path string, check func(content string) error) error {
 	if scopeDir == "" {
-		return RemoveCheckedRegular(path, check)
+		return errors.New("confinement scope directory is required")
 	}
 	scopeRoot, err := OpenScope(scopeDir)
 	if err != nil {

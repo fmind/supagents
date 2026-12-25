@@ -10,7 +10,7 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	supagents "github.com/fmind/supagents/v4"
+	supagents "github.com/fmind/supagents/v5"
 )
 
 func rejectExtraArgs(c *cli.Command) error {
@@ -20,20 +20,20 @@ func rejectExtraArgs(c *cli.Command) error {
 	return nil
 }
 
-func firstBuildError(summary supagents.BuildSummary) (codeMsg, displayMsg string, err error) {
-	if len(summary.FatalErrors) > 0 {
-		pe := summary.FatalErrors[0]
+func firstDiagnosticError(fatal []supagents.PathError, sources []*supagents.Source) (codeMsg, displayMsg string, err error) {
+	if len(fatal) > 0 {
+		pe := fatal[0]
 		if pe.Path != "" {
 			return pe.Message, pe.Path + ": " + pe.Message, pe.Err
 		}
 		return pe.Message, pe.Message, pe.Err
 	}
-	for _, src := range summary.Sources {
+	for _, src := range sources {
 		if len(src.Errors) > 0 {
 			return src.Errors[0], src.Path + ": " + src.Errors[0], nil
 		}
 	}
-	for _, src := range summary.Sources {
+	for _, src := range sources {
 		if len(src.Warnings) > 0 {
 			return src.Warnings[0], src.Path + ": " + src.Warnings[0], nil
 		}
@@ -41,42 +41,72 @@ func firstBuildError(summary supagents.BuildSummary) (codeMsg, displayMsg string
 	return "command failed", "command failed", nil
 }
 
-func collectDiffs(ctx *runContext, summary *supagents.BuildSummary) (map[string]string, []string) {
+type diffRequest struct {
+	path    string
+	content string
+}
+
+func collectDiffs(
+	ctx *runContext,
+	requests []diffRequest,
+	diffFn func(path, content string) (string, error),
+	fatal *[]supagents.PathError,
+) (map[string]string, []string) {
 	diffsMap := make(map[string]string)
 	var ordered []string
-	writtenSet := make(map[string]bool, len(summary.Written))
-	for _, p := range summary.Written {
-		writtenSet[p] = true
-	}
-	record := func(path, content string) {
-		d, err := summary.DiffOutput(path, content)
+	for _, req := range requests {
+		d, err := diffFn(req.path, req.content)
 		if err != nil {
-			summary.FatalErrors = append(summary.FatalErrors, supagents.PathError{Path: path, Message: err.Error(), Err: err})
+			*fatal = append(*fatal, supagents.PathError{Path: req.path, Message: err.Error(), Err: err})
 			if !ctx.asJSON {
-				writeErr(ctx.stderr, fmt.Sprintf("%s Could not preview %s: %s", style("ERROR", "red", ctx.stderr, ctx.color), ttyText(ctx.stderr, path, ctx.color), ttyText(ctx.stderr, err.Error(), ctx.color)))
+				writeErr(ctx.stderr, fmt.Sprintf("%s Could not preview %s: %s", style("ERROR", "red", ctx.stderr, ctx.color), ttyText(ctx.stderr, req.path, ctx.color), ttyText(ctx.stderr, err.Error(), ctx.color)))
 			}
-			return
+			continue
 		}
-		diffsMap[path] = d
+		diffsMap[req.path] = d
 		ordered = append(ordered, d)
-	}
-	for _, plan := range summary.Plans {
-		if writtenSet[plan.OutputPath] {
-			record(plan.OutputPath, plan.Rendered)
-		}
-	}
-	for _, orphan := range summary.Orphans {
-		record(orphan, "")
 	}
 	return diffsMap, ordered
 }
 
-func runBuildOrCheck(goCtx context.Context, ctx *runContext, dryRun, isCheck, wantDiff, strict, verbose bool) error {
+func diffRequestsFor(plans []supagents.Plan, changed, obsolete []string) []diffRequest {
+	changedSet := make(map[string]bool, len(changed))
+	for _, p := range changed {
+		changedSet[p] = true
+	}
+	reqs := make([]diffRequest, 0, len(changed)+len(obsolete))
+	for _, plan := range plans {
+		if changedSet[plan.OutputPath] {
+			reqs = append(reqs, diffRequest{path: plan.OutputPath, content: plan.Rendered})
+		}
+	}
+	for _, p := range obsolete {
+		reqs = append(reqs, diffRequest{path: p, content: ""})
+	}
+	return reqs
+}
+
+func reportFatalAndSourceIssues(ctx *runContext, sources []*supagents.Source, fatal []supagents.PathError) {
+	if ctx.asJSON {
+		return
+	}
+	printSourceIssues(ctx.stderr, sources, ctx.color)
+	for _, pe := range fatal {
+		printPathError(ctx.stderr, pe, ctx.color)
+	}
+}
+
+func fatalJSONError(fatal []supagents.PathError, sources []*supagents.Source) error {
+	codeMsg, displayMsg, errCause := firstDiagnosticError(fatal, sources)
+	return cliError{code: classifyErrorCode(errCause, codeMsg), exitCode: exitFail, msg: displayMsg}
+}
+
+func runBuild(goCtx context.Context, ctx *runContext, dryRun, wantDiff, strict, verbose bool) error {
 	if err := goCtx.Err(); err != nil {
 		return err
 	}
-	noWrite := dryRun || isCheck || wantDiff
-	opts := supagents.Options{
+	noWrite := dryRun || wantDiff
+	res, err := supagents.Build(supagents.BuildOptions{
 		Scope:             ctx.scope,
 		Config:            ctx.config,
 		CWD:               ctx.cwd,
@@ -85,44 +115,35 @@ func runBuildOrCheck(goCtx context.Context, ctx *runContext, dryRun, isCheck, wa
 		AllowCustomOutput: ctx.allowCustomOutput,
 		DryRun:            noWrite,
 		Strict:            strict,
+	})
+	if err != nil {
+		return cliError{code: classifyErrorCode(err, err.Error()), exitCode: exitFail, msg: err.Error()}
 	}
-	var summary supagents.BuildSummary
-	if isCheck {
-		summary = supagents.Check(opts)
-	} else {
-		summary = supagents.Build(opts)
-	}
-
-	if !ctx.asJSON {
-		printSourceIssues(ctx.stderr, summary.Sources, ctx.color)
-		for _, pe := range summary.FatalErrors {
-			printPathError(ctx.stderr, pe, ctx.color)
-		}
-	}
-	if len(summary.FatalErrors) > 0 && (noWrite || len(summary.Written) == 0) {
+	reportFatalAndSourceIssues(ctx, res.Sources, res.FatalErrors)
+	if len(res.FatalErrors) > 0 && (noWrite || len(res.Written) == 0) {
 		if ctx.asJSON {
-			codeMsg, displayMsg, errCause := firstBuildError(summary)
-			return cliError{code: classifyErrorCode(errCause, codeMsg), exitCode: exitFail, msg: displayMsg}
+			return fatalJSONError(res.FatalErrors, res.Sources)
 		}
 		return cli.Exit("", exitFail)
 	}
-
 	var diffsMap map[string]string
 	var orderedDiffs []string
-	if wantDiff && len(summary.FatalErrors) == 0 && summary.ErrorCount() == 0 {
-		diffsMap, orderedDiffs = collectDiffs(ctx, &summary)
+	if wantDiff && len(res.FatalErrors) == 0 && res.ErrorCount() == 0 {
+		reqs := diffRequestsFor(res.Plans, res.Written, nil)
+		diffsMap, orderedDiffs = collectDiffs(ctx, reqs, res.DiffOutput, &res.FatalErrors)
 	}
-	if summary.OrphanScanSkipped && !ctx.asJSON {
-		writeErr(ctx.stderr, "Orphan scan skipped: resolve source errors or warnings to determine ownership.")
-	}
-
-	failed := len(summary.FatalErrors) > 0 ||
-		summary.ErrorCount() > 0 ||
-		(strict && summary.WarningCount() > 0) ||
-		(isCheck && (len(summary.Written) > 0 || len(summary.Orphans) > 0))
-
-	if err := emitBuildResult(ctx, summary, diffsMap, orderedDiffs, failed, isCheck, noWrite, wantDiff, verbose); err != nil {
-		return err
+	failed := len(res.FatalErrors) > 0 || res.ErrorCount() > 0 || (strict && res.WarningCount() > 0)
+	if ctx.asJSON {
+		if len(res.FatalErrors) > 0 && (noWrite || len(res.Written) == 0) {
+			return fatalJSONError(res.FatalErrors, res.Sources)
+		}
+		if err := emitJSON(ctx.stdout, buildJSONPayload(res, failed, ctx.scope, ctx.effectiveSourceDir, noWrite, wantDiff, diffsMap)); err != nil {
+			return err
+		}
+	} else if !ctx.quiet {
+		if err := renderBuildSummary(ctx.stdout, res, orderedDiffs, noWrite, verbose, ctx.color); err != nil {
+			return err
+		}
 	}
 	if failed {
 		return cli.Exit("", exitFail)
@@ -130,25 +151,58 @@ func runBuildOrCheck(goCtx context.Context, ctx *runContext, dryRun, isCheck, wa
 	return nil
 }
 
-func emitBuildResult(
-	ctx *runContext,
-	summary supagents.BuildSummary,
-	diffsMap map[string]string,
-	orderedDiffs []string,
-	failed, isCheck, noWrite, wantDiff, verbose bool,
-) error {
-	if ctx.asJSON {
-		if len(summary.FatalErrors) > 0 && (noWrite || len(summary.Written) == 0) {
-			codeMsg, displayMsg, errCause := firstBuildError(summary)
-			return cliError{code: classifyErrorCode(errCause, codeMsg), exitCode: exitFail, msg: displayMsg}
+func runCheck(goCtx context.Context, ctx *runContext, wantDiff, strict, verbose bool) error {
+	if err := goCtx.Err(); err != nil {
+		return err
+	}
+	res, err := supagents.Check(supagents.Options{
+		Scope:             ctx.scope,
+		Config:            ctx.config,
+		CWD:               ctx.cwd,
+		Targets:           ctx.targets,
+		SourceDir:         ctx.sourceDir,
+		AllowCustomOutput: ctx.allowCustomOutput,
+	})
+	if err != nil {
+		return cliError{code: classifyErrorCode(err, err.Error()), exitCode: exitFail, msg: err.Error()}
+	}
+	reportFatalAndSourceIssues(ctx, res.Sources, res.FatalErrors)
+	if len(res.FatalErrors) > 0 {
+		if ctx.asJSON {
+			return fatalJSONError(res.FatalErrors, res.Sources)
 		}
-		payload := buildJSONPayload(summary, failed, isCheck, ctx.scope, ctx.effectiveSourceDir, noWrite, wantDiff, diffsMap)
-		return emitJSON(ctx.stdout, payload)
+		return cli.Exit("", exitFail)
 	}
-	if ctx.quiet {
-		return nil
+	var diffsMap map[string]string
+	var orderedDiffs []string
+	if wantDiff && len(res.FatalErrors) == 0 && res.ErrorCount() == 0 {
+		reqs := diffRequestsFor(res.Plans, res.Changed, res.Obsolete)
+		diffsMap, orderedDiffs = collectDiffs(ctx, reqs, res.DiffOutput, &res.FatalErrors)
 	}
-	return renderBuildSummary(ctx.stdout, summary, orderedDiffs, isCheck, noWrite, verbose, ctx.color)
+	if res.OrphanScanSkipped && !ctx.asJSON {
+		writeErr(ctx.stderr, "Orphan scan skipped: resolve source errors or warnings to determine ownership.")
+	}
+	failed := len(res.FatalErrors) > 0 ||
+		res.ErrorCount() > 0 ||
+		(strict && res.WarningCount() > 0) ||
+		len(res.Changed) > 0 ||
+		len(res.Obsolete) > 0
+	if ctx.asJSON {
+		if len(res.FatalErrors) > 0 {
+			return fatalJSONError(res.FatalErrors, res.Sources)
+		}
+		if err := emitJSON(ctx.stdout, checkJSONPayload(res, failed, ctx.scope, ctx.effectiveSourceDir, wantDiff, diffsMap)); err != nil {
+			return err
+		}
+	} else if !ctx.quiet {
+		if err := renderCheckSummary(ctx.stdout, res, orderedDiffs, verbose, ctx.color); err != nil {
+			return err
+		}
+	}
+	if failed {
+		return cli.Exit("", exitFail)
+	}
+	return nil
 }
 
 func buildCommand(stdin io.Reader, stdout, stderr io.Writer, onUsage cli.OnUsageErrorFunc) *cli.Command {
@@ -161,7 +215,7 @@ func buildCommand(stdin io.Reader, stdout, stderr io.Writer, onUsage cli.OnUsage
 	return &cli.Command{
 		Name:         "build",
 		Usage:        "Compile sources to target outputs.",
-		Description:  "Mutating unless --dry-run or --diff. Env: SUPAGENTS_CONFIG, SUPAGENTS_SOURCE_DIR.\n--json emits {ok, command, scope, source_dir, dry_run, orphan_scan_skipped, written, unchanged, obsolete, warnings, errors, mappings, diffs?}; pre-report failures emit a JSON error envelope on stderr.\n\nExamples:\n  supagents build --project --diff\n  supagents build --project --strict\n  supagents build --project --strict --json",
+		Description:  "Mutating unless --dry-run or --diff. Env: SUPAGENTS_CONFIG, SUPAGENTS_SOURCE_DIR.\n--json emits {ok, command, scope, source_dir, dry_run, written, unchanged, warnings, errors, mappings, diffs?}; pre-report failures emit a JSON error envelope on stderr.\n\nExamples:\n  supagents build --project --diff\n  supagents build --project --strict\n  supagents build --project --strict --json",
 		Flags:        flags,
 		OnUsageError: onUsage,
 		Action: func(goCtx context.Context, c *cli.Command) error {
@@ -172,7 +226,7 @@ func buildCommand(stdin io.Reader, stdout, stderr io.Writer, onUsage cli.OnUsage
 			if err != nil {
 				return err
 			}
-			return runBuildOrCheck(goCtx, ctx, c.Bool("dry-run"), false, c.Bool("diff"), c.Bool("strict"), c.Bool("verbose"))
+			return runBuild(goCtx, ctx, c.Bool("dry-run"), c.Bool("diff"), c.Bool("strict"), c.Bool("verbose"))
 		},
 	}
 }
@@ -186,7 +240,7 @@ func checkCommand(stdin io.Reader, stdout, stderr io.Writer, onUsage cli.OnUsage
 	return &cli.Command{
 		Name:         "check",
 		Usage:        "Check missing, modified, and obsolete outputs without writing (read-only).",
-		Description:  "Read-only. Env: SUPAGENTS_CONFIG, SUPAGENTS_SOURCE_DIR.\n--json emits {ok, command, scope, source_dir, dry_run, orphan_scan_skipped, written, unchanged, obsolete, warnings, errors, mappings, diffs?}; pre-report failures emit a JSON error envelope on stderr.\n\nExamples:\n  supagents check --project --strict\n  supagents check --project --diff\n  supagents check --project --strict --json",
+		Description:  "Read-only. Env: SUPAGENTS_CONFIG, SUPAGENTS_SOURCE_DIR.\n--json emits {ok, command, scope, source_dir, orphan_scan_skipped, changed, unchanged, obsolete, warnings, errors, mappings, diffs?}; pre-report failures emit a JSON error envelope on stderr.\n\nExamples:\n  supagents check --project --strict\n  supagents check --project --diff\n  supagents check --project --strict --json",
 		Flags:        flags,
 		OnUsageError: onUsage,
 		Action: func(goCtx context.Context, c *cli.Command) error {
@@ -197,7 +251,7 @@ func checkCommand(stdin io.Reader, stdout, stderr io.Writer, onUsage cli.OnUsage
 			if err != nil {
 				return err
 			}
-			return runBuildOrCheck(goCtx, ctx, false, true, c.Bool("diff"), c.Bool("strict"), c.Bool("verbose"))
+			return runCheck(goCtx, ctx, c.Bool("diff"), c.Bool("strict"), c.Bool("verbose"))
 		},
 	}
 }
@@ -248,15 +302,15 @@ func emitCleanOutput(ctx *runContext, processed []string, cleanErrs []jsonIssue,
 			SourceDir string      `json:"source_dir"`
 			DryRun    bool        `json:"dry_run"`
 			Removed   []string    `json:"removed"`
-			Errors    []jsonIssue `json:"errors,omitzero"`
+			Errors    []jsonIssue `json:"errors"`
 		}{
 			OK:        !failed,
 			Command:   "clean",
 			Scope:     string(ctx.scope),
 			SourceDir: ctx.effectiveSourceDir,
 			DryRun:    dryRun,
-			Removed:   processed,
-			Errors:    cleanErrs,
+			Removed:   nonNilSlice(processed),
+			Errors:    nonNilSlice(cleanErrs),
 		}
 		return emitJSON(ctx.stdout, payload)
 	}
@@ -320,7 +374,7 @@ func runClean(goCtx context.Context, ctx *runContext, dryRun, yes, noInput bool)
 	if err := goCtx.Err(); err != nil {
 		return err
 	}
-	plan := supagents.PlanClean(supagents.Options{
+	plan, err := supagents.PlanClean(supagents.Options{
 		Scope:             ctx.scope,
 		Config:            ctx.config,
 		CWD:               ctx.cwd,
@@ -328,6 +382,9 @@ func runClean(goCtx context.Context, ctx *runContext, dryRun, yes, noInput bool)
 		SourceDir:         ctx.sourceDir,
 		AllowCustomOutput: ctx.allowCustomOutput,
 	})
+	if err != nil {
+		return cliError{code: classifyErrorCode(err, err.Error()), exitCode: exitFail, msg: err.Error()}
+	}
 	if plan.HasBlockers() {
 		return reportCleanBlockers(ctx, plan)
 	}
@@ -377,7 +434,7 @@ func cleanCommand(stdin io.Reader, stdout, stderr io.Writer, onUsage cli.OnUsage
 	return &cli.Command{
 		Name:         "clean",
 		Usage:        "Remove orphaned outputs (marker-bearing files no longer produced).",
-		Description:  "Mutating unless --dry-run. Env: SUPAGENTS_CONFIG, SUPAGENTS_SOURCE_DIR.\n--json emits {ok, command, scope, source_dir, dry_run, removed, errors?}; blockers and refusals emit a JSON error envelope on stderr.\n\nExamples:\n  supagents clean --project --dry-run\n  supagents clean --project --json\n  supagents clean --global --yes",
+		Description:  "Mutating unless --dry-run. Env: SUPAGENTS_CONFIG, SUPAGENTS_SOURCE_DIR.\n--json emits {ok, command, scope, source_dir, dry_run, removed, errors}; blockers and refusals emit a JSON error envelope on stderr.\n\nExamples:\n  supagents clean --project --dry-run\n  supagents clean --project --json\n  supagents clean --global --yes",
 		Flags:        flags,
 		OnUsageError: onUsage,
 		Action: func(goCtx context.Context, c *cli.Command) error {
@@ -421,7 +478,7 @@ func initCommand(stdin io.Reader, stdout, stderr io.Writer, onUsage cli.OnUsageE
 				return err
 			}
 			dryRun := c.Bool("dry-run")
-			res := supagents.InitSource(supagents.InitOptions{
+			res, err := supagents.InitSource(supagents.InitOptions{
 				Stem:      stem,
 				Scope:     ctx.scope,
 				Config:    ctx.config,
@@ -431,8 +488,8 @@ func initCommand(stdin io.Reader, stdout, stderr io.Writer, onUsage cli.OnUsageE
 				Force:     c.Bool("force"),
 				DryRun:    dryRun,
 			})
-			if res.Err != nil {
-				return cliError{code: classifyErrorCode(res.Err, res.Err.Error()), exitCode: exitFail, msg: res.Err.Error()}
+			if err != nil {
+				return cliError{code: classifyErrorCode(err, err.Error()), exitCode: exitFail, msg: err.Error()}
 			}
 			if ctx.asJSON {
 				payload := struct {
@@ -470,7 +527,7 @@ func emitListOutput(ctx *runContext, plans []supagents.Plan, warnings []jsonIssu
 	if ctx.asJSON {
 		items := make([]jsonMapping, 0, len(plans))
 		for _, p := range plans {
-			items = append(items, jsonMapping{Source: p.Source.Name, Target: p.TargetName, Output: p.OutputPath})
+			items = append(items, jsonMapping{Source: p.Source.Path, Target: p.TargetName, Output: p.OutputPath})
 		}
 		payload := struct {
 			OK        bool          `json:"ok"`
@@ -518,7 +575,7 @@ func runList(goCtx context.Context, ctx *runContext) error {
 	if err := goCtx.Err(); err != nil {
 		return err
 	}
-	res := supagents.List(supagents.Options{
+	res, err := supagents.List(supagents.Options{
 		Scope:             ctx.scope,
 		Config:            ctx.config,
 		CWD:               ctx.cwd,
@@ -526,6 +583,9 @@ func runList(goCtx context.Context, ctx *runContext) error {
 		SourceDir:         ctx.sourceDir,
 		AllowCustomOutput: ctx.allowCustomOutput,
 	})
+	if err != nil {
+		return cliError{code: classifyErrorCode(err, err.Error()), exitCode: exitFail, msg: err.Error()}
+	}
 	if len(res.FatalErrors) > 0 {
 		if ctx.asJSON {
 			pe := res.FatalErrors[0]

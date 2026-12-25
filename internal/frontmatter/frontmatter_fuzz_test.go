@@ -8,7 +8,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"go.yaml.in/yaml/v4"
 
-	"github.com/fmind/supagents/v4/internal/frontmatter"
+	"github.com/fmind/supagents/v5/internal/frontmatter"
 )
 
 func isLowerKey(s string) bool {

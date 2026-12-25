@@ -4,7 +4,7 @@
 
 # Supagents
 
-[![CI](https://github.com/fmind/supagents/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/fmind/supagents/actions/workflows/ci.yml) [![Go Reference](https://pkg.go.dev/badge/github.com/fmind/supagents/v4.svg)](https://pkg.go.dev/github.com/fmind/supagents/v4) [![Release](https://img.shields.io/github/v/release/fmind/supagents)](https://github.com/fmind/supagents/releases/latest) [![Go Version](https://img.shields.io/github/go-mod/go-version/fmind/supagents)](go.mod) [![License: MIT](https://img.shields.io/badge/license-MIT-174EA6)](LICENSE)
+[![CI](https://github.com/fmind/supagents/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/fmind/supagents/actions/workflows/ci.yml) [![Go Reference](https://pkg.go.dev/badge/github.com/fmind/supagents/v5.svg)](https://pkg.go.dev/github.com/fmind/supagents/v5) [![Release](https://img.shields.io/github/v/release/fmind/supagents)](https://github.com/fmind/supagents/releases/latest) [![Go Version](https://img.shields.io/github/go-mod/go-version/fmind/supagents)](go.mod) [![License: MIT](https://img.shields.io/badge/license-MIT-174EA6)](LICENSE)
 
 Maintain shared subagent instructions across **13 AI coding tools** from one canonical Git source.
 
@@ -57,10 +57,10 @@ Or install via `mise`, Go, Linux packages (`.deb`, `.rpm`, `.apk`, `.pkg.tar.zst
 
 ```bash
 mise use -g github:fmind/supagents
-go install github.com/fmind/supagents/v4/cmd/supagents@latest
+go install github.com/fmind/supagents/v5/cmd/supagents@latest
 ```
 
-You can also embed the compiler as a Go library via `github.com/fmind/supagents/v4` ([Go Reference](https://pkg.go.dev/github.com/fmind/supagents/v4)).
+You can also embed the compiler as a Go library via `github.com/fmind/supagents/v5` ([Go Reference](https://pkg.go.dev/github.com/fmind/supagents/v5)).
 
 ## Usage
 

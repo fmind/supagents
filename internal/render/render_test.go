@@ -15,8 +15,8 @@ import (
 	"github.com/pelletier/go-toml/v2"
 	"go.yaml.in/yaml/v4"
 
-	"github.com/fmind/supagents/v4/internal/frontmatter"
-	"github.com/fmind/supagents/v4/internal/render"
+	"github.com/fmind/supagents/v5/internal/frontmatter"
+	"github.com/fmind/supagents/v5/internal/render"
 )
 
 func TestMarkerAndHasMarker(t *testing.T) {

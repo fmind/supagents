@@ -12,8 +12,8 @@ import (
 
 	"go.yaml.in/yaml/v4"
 
-	"github.com/fmind/supagents/v4/internal/frontmatter"
-	"github.com/fmind/supagents/v4/internal/fsutil"
+	"github.com/fmind/supagents/v5/internal/frontmatter"
+	"github.com/fmind/supagents/v5/internal/fsutil"
 )
 
 // Scope selects whether outputs target the current project or the user's home.
@@ -220,30 +220,42 @@ func validateBodyKey(bodyKey string) error {
 	return nil
 }
 
-// Validate checks all invariants on tc and fills zero-valued optional defaults.
-func (tc *TargetConfig) Validate() error {
+// Validate checks all invariants on tc without mutating it.
+// Zero-valued FilenameSuffix, Format, and BodyKey are allowed and take defaults in NewConfig.
+func (tc TargetConfig) Validate() error {
 	if err := validateTargetPath(tc.GlobalPath, "global_path"); err != nil {
 		return err
 	}
 	if err := validateTargetPath(tc.ProjectPath, "project_path"); err != nil {
 		return err
 	}
+	if tc.FilenameSuffix != "" {
+		if err := validateFilenameSuffix(tc.FilenameSuffix); err != nil {
+			return err
+		}
+	}
+	if tc.Format != "" {
+		if err := validateFormat(tc.Format); err != nil {
+			return err
+		}
+	}
+	if tc.BodyKey != "" {
+		return validateBodyKey(tc.BodyKey)
+	}
+	return nil
+}
+
+func (tc TargetConfig) withDefaults() TargetConfig {
 	if tc.FilenameSuffix == "" {
 		tc.FilenameSuffix = ".md"
-	}
-	if err := validateFilenameSuffix(tc.FilenameSuffix); err != nil {
-		return err
 	}
 	if tc.Format == "" {
 		tc.Format = FormatMarkdown
 	}
-	if err := validateFormat(tc.Format); err != nil {
-		return err
-	}
 	if tc.BodyKey == "" {
 		tc.BodyKey = defaultBodyKey
 	}
-	return validateBodyKey(tc.BodyKey)
+	return tc
 }
 
 // DefaultTargets returns a fresh copy of the 13 bundled target definitions.
@@ -281,7 +293,11 @@ type Config struct {
 }
 
 // NewConfig constructs a validated immutable Config from targets.
-func NewConfig(targets map[string]TargetConfig, explicitProject map[string]bool) (*Config, error) {
+func NewConfig(targets map[string]TargetConfig) (*Config, error) {
+	return buildConfig(targets, nil)
+}
+
+func buildConfig(targets map[string]TargetConfig, explicitProject map[string]bool) (*Config, error) {
 	defaults := DefaultTargets()
 	norm := make(map[string]TargetConfig, len(targets))
 	explicit := make(map[string]bool, len(explicitProject))
@@ -301,7 +317,7 @@ func NewConfig(targets map[string]TargetConfig, explicitProject map[string]bool)
 		if err := tc.Validate(); err != nil {
 			return nil, &ConfigError{Message: fmt.Sprintf("invalid config: %v", err)}
 		}
-		norm[upper] = tc
+		norm[upper] = tc.withDefaults()
 		if def, ok := defaults[upper]; !ok || tc.ProjectPath != def.ProjectPath {
 			explicit[upper] = true
 		}
@@ -330,8 +346,7 @@ func (c *Config) TargetNames() []string {
 	return slices.Sorted(maps.Keys(c.targets))
 }
 
-// ResolveTargets validates and normalizes target names into an uppercase filter map.
-func (c *Config) ResolveTargets(raw []string) (map[string]bool, error) {
+func (c *Config) resolveTargets(raw []string) (map[string]bool, error) {
 	targets := make(map[string]bool, len(raw))
 	var unknown []string
 	for _, t := range raw {
@@ -351,8 +366,7 @@ func (c *Config) ResolveTargets(raw []string) (map[string]bool, error) {
 	return targets, nil
 }
 
-// IsExplicitProject reports whether target's project_path was explicitly configured.
-func (c *Config) IsExplicitProject(name string) bool {
+func (c *Config) isExplicitProject(name string) bool {
 	return c.explicitProject[strings.ToUpper(name)]
 }
 
@@ -451,7 +465,7 @@ func mergeConfigNode(root *yaml.Node) (*Config, error) {
 		targetsNode = v
 	}
 	if targetsNode == nil || (targetsNode.Kind == yaml.ScalarNode && targetsNode.Tag == "!!null") {
-		return NewConfig(merged, explicitProject)
+		return buildConfig(merged, explicitProject)
 	}
 	if targetsNode.Kind != yaml.MappingNode {
 		return nil, &ConfigError{Message: "targets must be a mapping"}
@@ -482,7 +496,7 @@ func mergeConfigNode(root *yaml.Node) (*Config, error) {
 		}
 		merged[key] = tc
 	}
-	return NewConfig(merged, explicitProject)
+	return buildConfig(merged, explicitProject)
 }
 
 func applyTargetFields(base TargetConfig, node *yaml.Node) (TargetConfig, bool, error) {
@@ -584,8 +598,7 @@ func DetectScope(cwd string) Scope {
 	return ScopeGlobal
 }
 
-// ScopeRootDir returns the root directory owning outputs for scope.
-func ScopeRootDir(scope Scope, cwd string) (string, error) {
+func scopeRootDir(scope Scope, cwd string) (string, error) {
 	if err := validateScope(scope); err != nil {
 		return "", err
 	}
@@ -606,8 +619,7 @@ func SourceRoot(scope Scope, cwd string) (string, error) {
 	return fsutil.ExpandUser(GlobalSourcePath)
 }
 
-// OutputDir resolves the default output directory for target under scope.
-func OutputDir(target TargetConfig, scope Scope, cwd string) (string, error) {
+func outputDir(target TargetConfig, scope Scope, cwd string) (string, error) {
 	if err := validateScope(scope); err != nil {
 		return "", err
 	}

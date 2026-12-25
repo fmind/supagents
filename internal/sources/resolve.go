@@ -8,8 +8,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/fmind/supagents/v4/internal/frontmatter"
-	"github.com/fmind/supagents/v4/internal/fsutil"
+	"github.com/fmind/supagents/v5/internal/frontmatter"
+	"github.com/fmind/supagents/v5/internal/fsutil"
 )
 
 const (

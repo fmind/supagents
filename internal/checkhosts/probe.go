@@ -16,8 +16,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	supagents "github.com/fmind/supagents/v4"
-	"github.com/fmind/supagents/v4/internal/fsutil"
+	supagents "github.com/fmind/supagents/v5"
+	"github.com/fmind/supagents/v5/internal/fsutil"
 )
 
 type hostSpec struct {
@@ -133,13 +133,13 @@ func Probe(ctx context.Context, examplePath string, out io.Writer) (bool, error)
 		return false, err
 	}
 
-	built := supagents.Build(supagents.Options{
+	built, err := supagents.Build(supagents.BuildOptions{
 		Scope:  supagents.ScopeProject,
 		Config: supagents.DefaultConfig(),
 		CWD:    project,
 		Strict: true,
 	})
-	if len(built.FatalErrors) > 0 || built.ErrorCount() > 0 || built.WarningCount() > 0 {
+	if err != nil || len(built.FatalErrors) > 0 || built.ErrorCount() > 0 || built.WarningCount() > 0 {
 		return false, errors.New("synthetic compatibility source did not compile cleanly")
 	}
 
@@ -149,19 +149,19 @@ func Probe(ctx context.Context, examplePath string, out io.Writer) (bool, error)
 	agy := targets["AGY"]
 	agy.GlobalPath = filepath.Join(probeHome, ".gemini", "config", "agents")
 	targets["AGY"] = agy
-	agyCfg, err := supagents.NewConfig(targets, nil)
+	agyCfg, err := supagents.NewConfig(targets)
 	if err != nil {
 		return false, err
 	}
-	globalBuild := supagents.Build(supagents.Options{
+	globalBuild, err := supagents.Build(supagents.BuildOptions{
 		Scope:     supagents.ScopeGlobal,
 		Config:    agyCfg,
 		CWD:       project,
 		SourceDir: srcDir,
-		Targets:   map[string]bool{"AGY": true},
+		Targets:   []string{"AGY"},
 		Strict:    true,
 	})
-	if len(globalBuild.FatalErrors) > 0 || globalBuild.ErrorCount() > 0 || globalBuild.WarningCount() > 0 {
+	if err != nil || len(globalBuild.FatalErrors) > 0 || globalBuild.ErrorCount() > 0 || globalBuild.WarningCount() > 0 {
 		return false, errors.New("synthetic global AGY profile did not compile cleanly")
 	}
 

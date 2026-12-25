@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fmind/supagents/v4/internal/checkhosts"
+	"github.com/fmind/supagents/v5/internal/checkhosts"
 )
 
 func TestProbeEmptyPathReportsUnavailable(t *testing.T) {
