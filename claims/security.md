@@ -10,15 +10,13 @@ Ownership markers, symlink and scope confinement, YAML alias rejection, and glob
 
 ## Overview
 
-| Status        | Claim                                                                                                                                                                  | Source                                                |
-| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| [implemented] | [SEC-ALIAS: YAML aliases fail closed and auto-global clean requires consent](#sec-alias-yaml-aliases-fail-closed-and-auto-global-clean-requires-consent)               | [`claim_security_test.go`](../claim_security_test.go) |
-| [implemented] | [SEC-OWNER: Build refuses to overwrite handwritten files before writing any target](#sec-owner-build-refuses-to-overwrite-handwritten-files-before-writing-any-target) | [`claim_security_test.go`](../claim_security_test.go) |
-| [implemented] | [SEC-SCOPE: Symlinked output directory escaping scope fails closed across commands](#sec-scope-symlinked-output-directory-escaping-scope-fails-closed-across-commands) | [`claim_security_test.go`](../claim_security_test.go) |
+| Status        | ID                                                                                             | Title                                                                  | Source                                                |
+| ------------- | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | ----------------------------------------------------- |
+| [implemented] | [SEC-ALIAS](#sec-alias-yaml-aliases-fail-closed-and-auto-global-clean-requires-consent)        | YAML aliases fail closed and auto-global clean requires consent        | [`claim_security_test.go`](../claim_security_test.go) |
+| [implemented] | [SEC-OWNER](#sec-owner-build-refuses-to-overwrite-handwritten-files-before-writing-any-target) | Build refuses to overwrite handwritten files before writing any target | [`claim_security_test.go`](../claim_security_test.go) |
+| [implemented] | [SEC-SCOPE](#sec-scope-symlinked-output-directory-escaping-scope-fails-closed-across-commands) | Symlinked output directory escaping scope fails closed across commands | [`claim_security_test.go`](../claim_security_test.go) |
 
 ## SEC-ALIAS: YAML aliases fail closed and auto-global clean requires consent
-
-Status: [implemented]
 
 Rejects YAML anchor aliases in frontmatter and refuses unconfirmed deletions in auto-detected global scope.
 
@@ -27,25 +25,15 @@ Steps:
 - [x] Reject YAML alias in source frontmatter
 - [x] Refuse unconfirmed auto-detected global cleanup
 
-Metadata:
-
-- Source: [`claim_security_test.go`](../claim_security_test.go)
-- Tags: `security` `yaml`
+Status: [implemented] | Source: [`claim_security_test.go`](../claim_security_test.go) | Tags: `security` `yaml`
 
 ## SEC-OWNER: Build refuses to overwrite handwritten files before writing any target
 
-Status: [implemented]
-
 An existing output without the generated ownership marker aborts the entire build without touching siblings.
 
-Metadata:
-
-- Source: [`claim_security_test.go`](../claim_security_test.go)
-- Tags: `ownership` `security`
+Status: [implemented] | Source: [`claim_security_test.go`](../claim_security_test.go) | Tags: `ownership` `security`
 
 ## SEC-SCOPE: Symlinked output directory escaping scope fails closed across commands
-
-Status: [implemented]
 
 Default project output directories that traverse a symlink escaping project scope abort build, check, and clean.
 
@@ -53,7 +41,4 @@ Steps:
 
 - [x] Reject absolute OUTPUT dotdot traversal through symlinks
 
-Metadata:
-
-- Source: [`claim_security_test.go`](../claim_security_test.go)
-- Tags: `security` `symlinks`
+Status: [implemented] | Source: [`claim_security_test.go`](../claim_security_test.go) | Tags: `security` `symlinks`

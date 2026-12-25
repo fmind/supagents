@@ -10,25 +10,18 @@ Deduplicated post-order DAG inheritance for _*.md partials, {{BODY}} slots, and 
 
 ## Overview
 
-| Status        | Claim                                                                                                                                                                         | Source                                                |
-| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| [implemented] | [PART-DAG: Diamond partial inheritance deduplicates ancestors and honors TARGET: false](#part-dag-diamond-partial-inheritance-deduplicates-ancestors-and-honors-target-false) | [`claim_partials_test.go`](../claim_partials_test.go) |
-| [implemented] | [PART-FAIL: Cyclic and symlinked partials fail closed before any writes](#part-fail-cyclic-and-symlinked-partials-fail-closed-before-any-writes)                              | [`claim_partials_test.go`](../claim_partials_test.go) |
+| Status        | ID                                                                                               | Title                                                                       | Source                                                |
+| ------------- | ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------- | ----------------------------------------------------- |
+| [implemented] | [PART-DAG](#part-dag-diamond-partial-inheritance-deduplicates-ancestors-and-honors-target-false) | Diamond partial inheritance deduplicates ancestors and honors TARGET: false | [`claim_partials_test.go`](../claim_partials_test.go) |
+| [implemented] | [PART-FAIL](#part-fail-cyclic-and-symlinked-partials-fail-closed-before-any-writes)              | Cyclic and symlinked partials fail closed before any writes                 | [`claim_partials_test.go`](../claim_partials_test.go) |
 
 ## PART-DAG: Diamond partial inheritance deduplicates ancestors and honors TARGET: false
 
-Status: [implemented]
-
 Multiple parents extending a shared base merge once in post-order, preserve {{BODY}} slots, and respect explicit target opt-outs.
 
-Metadata:
-
-- Source: [`claim_partials_test.go`](../claim_partials_test.go)
-- Tags: `inheritance` `partials`
+Status: [implemented] | Source: [`claim_partials_test.go`](../claim_partials_test.go) | Tags: `inheritance` `partials`
 
 ## PART-FAIL: Cyclic and symlinked partials fail closed before any writes
-
-Status: [implemented]
 
 Invalid partial graphs and symlinked _*.md files abort compilation cleanly with exit code 1.
 
@@ -37,7 +30,4 @@ Steps:
 - [x] Reject cyclic partial inheritance before writing outputs
 - [x] Reject symlinked partial before writing outputs
 
-Metadata:
-
-- Source: [`claim_partials_test.go`](../claim_partials_test.go)
-- Tags: `partials` `security`
+Status: [implemented] | Source: [`claim_partials_test.go`](../claim_partials_test.go) | Tags: `partials` `security`

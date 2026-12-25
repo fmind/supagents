@@ -10,7 +10,7 @@ ignore (
 )
 
 require (
-	github.com/fmind/go-claims v0.5.0
+	github.com/fmind/go-claims v0.6.0
 	github.com/google/go-cmp v0.7.0
 	github.com/pelletier/go-toml/v2 v2.4.3
 	github.com/urfave/cli/v3 v3.16.3

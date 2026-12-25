@@ -10,29 +10,19 @@ Help, version, exit codes, JSON envelopes, environment overrides, and color cont
 
 ## Overview
 
-| Status        | Claim                                                                                                                                                                     | Source                                      |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
-| [implemented] | [CLI-EXIT: CLI honors side-effect-free help, version, and POSIX exit codes](#cli-exit-cli-honors-side-effect-free-help-version-and-posix-exit-codes)                      | [`claim_cli_test.go`](../claim_cli_test.go) |
-| [implemented] | [CLI-JSON: Commands emit schema-stable JSON envelopes and honor SUPAGENTS_* env vars](#cli-json-commands-emit-schema-stable-json-envelopes-and-honor-supagents_-env-vars) | [`claim_cli_test.go`](../claim_cli_test.go) |
+| Status        | ID                                                                                             | Title                                                                     | Source                                      |
+| ------------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------- |
+| [implemented] | [CLI-EXIT](#cli-exit-cli-honors-side-effect-free-help-version-and-posix-exit-codes)            | CLI honors side-effect-free help, version, and POSIX exit codes           | [`claim_cli_test.go`](../claim_cli_test.go) |
+| [implemented] | [CLI-JSON](#cli-json-commands-emit-schema-stable-json-envelopes-and-honor-supagents_-env-vars) | Commands emit schema-stable JSON envelopes and honor SUPAGENTS_* env vars | [`claim_cli_test.go`](../claim_cli_test.go) |
 
 ## CLI-EXIT: CLI honors side-effect-free help, version, and POSIX exit codes
 
-Status: [implemented]
-
 Bare invocations and invalid flags exit 2; --help and --version exit 0 without touching disk.
 
-Metadata:
-
-- Source: [`claim_cli_test.go`](../claim_cli_test.go)
-- Tags: `cli` `exit-codes`
+Status: [implemented] | Source: [`claim_cli_test.go`](../claim_cli_test.go) | Tags: `cli` `exit-codes`
 
 ## CLI-JSON: Commands emit schema-stable JSON envelopes and honor SUPAGENTS_* env vars
 
-Status: [implemented]
-
 Supports --json output across commands and picks up SUPAGENTS_CONFIG and SUPAGENTS_SOURCE_DIR.
 
-Metadata:
-
-- Source: [`claim_cli_test.go`](../claim_cli_test.go)
-- Tags: `cli` `env` `json`
+Status: [implemented] | Source: [`claim_cli_test.go`](../claim_cli_test.go) | Tags: `cli` `env` `json`
