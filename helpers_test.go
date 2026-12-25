@@ -58,11 +58,12 @@ type buildError struct {
 func (e *buildError) Error() string { return e.err.Error() + ": " + e.msg }
 
 func TestMain(m *testing.M) {
-	code := m.Run()
-	if binPath != "" {
-		_ = os.RemoveAll(filepath.Dir(binPath))
-	}
-	os.Exit(code)
+	defer func() {
+		if binPath != "" {
+			_ = os.RemoveAll(filepath.Dir(binPath))
+		}
+	}()
+	m.Run()
 }
 
 type cliResult struct {
