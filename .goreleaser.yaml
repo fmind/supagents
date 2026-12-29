@@ -115,29 +115,3 @@ changelog:
 release:
   prerelease: auto
   replace_existing_draft: true
-homebrew_casks:
-  - name: supagents
-    binaries:
-      - supagents
-    completions:
-      bash: completions/supagents.bash
-      zsh: completions/supagents.zsh
-      fish: completions/supagents.fish
-    repository:
-      owner: fmind
-      name: homebrew-tap
-    directory: Casks
-    homepage: "https://github.com/fmind/supagents"
-    description: "Compile shared Markdown subagent roles across AI coding tools"
-    license: MIT
-    skip_upload: true
-scoops:
-  - name: supagents
-    repository:
-      owner: fmind
-      name: scoop-bucket
-    directory: bucket
-    homepage: "https://github.com/fmind/supagents"
-    description: "Compile shared Markdown subagent roles across AI coding tools"
-    license: MIT
-    skip_upload: true
