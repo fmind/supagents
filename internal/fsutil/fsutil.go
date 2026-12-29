@@ -123,11 +123,28 @@ func (s *ScopeRoot) ReadDir(dir string) ([]os.DirEntry, error) {
 	if err != nil {
 		return nil, err
 	}
+	info, err := s.root.Lstat(rel)
+	if err != nil {
+		return nil, err
+	}
+	if IsReparseOrSymlink(info.Mode()) {
+		return nil, fmt.Errorf("%w: %s", ErrSymlink, dir)
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("%s is not a directory (%w)", dir, ErrNonRegular)
+	}
 	f, err := s.root.Open(rel)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
+	finfo, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !finfo.IsDir() {
+		return nil, fmt.Errorf("%s is not a directory (%w)", dir, ErrNonRegular)
+	}
 	return f.ReadDir(-1)
 }
 

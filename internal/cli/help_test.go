@@ -5,13 +5,36 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/fmind/supagents/v6/internal/cli"
 )
 
-var updateSnapshots = flag.Bool("update", false, "rewrite golden CLI help snapshots")
+var (
+	updateSnapshots = flag.Bool("update", false, "rewrite golden CLI help snapshots")
+	winEnvBracketRE = regexp.MustCompile(`\[%([A-Z0-9_]+)%\]`)
+)
+
+func normalizeHelpOutput(s, goos string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	if goos == "windows" {
+		// urfave/cli renders flag env vars as [%VAR%] on Windows and [$VAR] on POSIX.
+		s = winEnvBracketRE.ReplaceAllString(s, "[$$${1}]")
+	}
+	return s
+}
+
+func TestNormalizeHelpOutputWindows(t *testing.T) {
+	t.Parallel()
+	in := "--scope string [%SUPAGENTS_SCOPE%]\r\n--config string [%SUPAGENTS_CONFIG%]\r\n"
+	want := "--scope string [$SUPAGENTS_SCOPE]\n--config string [$SUPAGENTS_CONFIG]\n"
+	if got := normalizeHelpOutput(in, "windows"); got != want {
+		t.Fatalf("normalizeHelpOutput() = %q, want %q", got, want)
+	}
+}
 
 func TestCLIHelpSnapshots(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
@@ -36,7 +59,7 @@ func TestCLIHelpSnapshots(t *testing.T) {
 			if code != 0 || errBuf.Len() != 0 {
 				t.Fatalf("%v got (code=%d, stderr=%q), want exit 0 with empty stderr", tc.args, code, errBuf.String())
 			}
-			got := out.String()
+			got := normalizeHelpOutput(out.String(), runtime.GOOS)
 			goldenPath := filepath.Join("testdata", "help", tc.name+".txt")
 			if *updateSnapshots {
 				if err := os.MkdirAll(filepath.Dir(goldenPath), 0o755); err != nil {
@@ -51,7 +74,7 @@ func TestCLIHelpSnapshots(t *testing.T) {
 			if err != nil {
 				t.Fatalf("missing snapshot %s (run with -update): %v", goldenPath, err)
 			}
-			want := string(wantBytes)
+			want := normalizeHelpOutput(string(wantBytes), runtime.GOOS)
 			if got != want {
 				t.Fatalf("help snapshot mismatch for %s:\n--- want ---\n%s\n--- got ---\n%s", tc.name, want, got)
 			}

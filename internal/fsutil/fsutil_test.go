@@ -610,6 +610,9 @@ func TestScopeRootReadDirAndRemoveCheckedRegularInScope(t *testing.T) {
 	if _, err := sr.ReadDir(filepath.Join(scope, "missing")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("ScopeRoot.ReadDir(missing) = %v, want ErrNotExist", err)
 	}
+	if _, err := sr.ReadDir(inFile); !errors.Is(err, fsutil.ErrNonRegular) || errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("ScopeRoot.ReadDir(regular file) = %v, want ErrNonRegular (and not ErrNotExist)", err)
+	}
 
 	if err := fsutil.RemoveCheckedRegularInScope(scope, outFile, func(string) error { return nil }); err == nil {
 		t.Fatal("RemoveCheckedRegularInScope(outside) must fail closed")
