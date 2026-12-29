@@ -35,7 +35,11 @@ func buildBinary() (string, error) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		args := []string{"build", "-o", target, "./cmd/supagents"}
+		args := []string{"build"}
+		if strings.TrimSpace(os.Getenv("SUPAGENTS_TEST_GOCOVERDIR")) != "" {
+			args = append(args, "-cover", "-covermode=atomic", "-coverpkg=.,./cmd/supagents,./internal/...")
+		}
+		args = append(args, "-o", target, "./cmd/supagents")
 		cmd := exec.CommandContext(ctx, "go", args...)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			errBuild = &buildError{msg: string(out), err: err}
@@ -88,6 +92,13 @@ func runCLI(c *claims.C, dir string, env []string, args ...string) cliResult {
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = dir
 	cmd.Env = cleanEnv(c.TempDir(), env)
+	if covDir := strings.TrimSpace(os.Getenv("SUPAGENTS_TEST_GOCOVERDIR")); covDir != "" {
+		runDir, mkErr := makeCovRunDir(covDir, "run-*")
+		if mkErr != nil {
+			c.Fatalf("create GOCOVERDIR subdir: %v", mkErr)
+		}
+		cmd.Env = setEnvVar(cmd.Env, "GOCOVERDIR", "GOCOVERDIR="+runDir)
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -140,6 +151,10 @@ func cleanEnv(fallbackHome string, overrides []string) []string {
 		env = setEnvVar(env, "USERPROFILE", "USERPROFILE="+homeOverride)
 	}
 	return env
+}
+
+func makeCovRunDir(covDir, prefix string) (string, error) {
+	return os.MkdirTemp(covDir, prefix)
 }
 
 func setEnvVar(env []string, key, kv string) []string {

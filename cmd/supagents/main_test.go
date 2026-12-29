@@ -12,15 +12,43 @@ import (
 	"testing"
 )
 
+func currentModulePath(t *testing.T) string {
+	t.Helper()
+	out, err := exec.CommandContext(t.Context(), "go", "list", "-m").Output()
+	if err != nil {
+		t.Fatalf("go list -m failed: %v", err)
+	}
+	mod := strings.TrimSpace(string(out))
+	if mod == "" {
+		t.Fatal("go list -m returned empty module path")
+	}
+	return mod
+}
+
+func makeCovRunDir(covDir, prefix string) (string, error) {
+	return os.MkdirTemp(covDir, prefix)
+}
+
 func buildTestBinary(t *testing.T) string {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "supagents")
 	if runtime.GOOS == "windows" {
 		bin += ".exe"
 	}
-	build := exec.CommandContext(t.Context(), "go", "build", "-buildvcs=false", "-o", bin, ".")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("go build failed: %v\n%s", err, out)
+	withCover := strings.TrimSpace(os.Getenv("SUPAGENTS_TEST_GOCOVERDIR")) != ""
+	args := []string{"build"}
+	if withCover {
+		mod := currentModulePath(t)
+		args = append(args, "-cover", "-covermode=atomic", "-coverpkg="+mod+","+mod+"/cmd/supagents,"+mod+"/internal/...")
+	}
+	args = append(args, "-buildvcs=false", "-o", bin, ".")
+	build := exec.CommandContext(t.Context(), "go", args...)
+	out, err := build.CombinedOutput()
+	if err != nil {
+		t.Fatalf("go build %v failed: %v\n%s", args, err, out)
+	}
+	if withCover && (bytes.Contains(out, []byte("no packages being built depend on matches")) || bytes.Contains(out, []byte("matched no packages"))) {
+		t.Fatalf("go build %v dropped coverage instrumentation:\n%s", args, out)
 	}
 	return bin
 }
@@ -37,7 +65,7 @@ func cleanTestEnv(t *testing.T, extra ...string) []string {
 		"SUPAGENTS_SOURCE_DIR": true,
 		"XDG_CONFIG_HOME":      true,
 	}
-	env := make([]string, 0, len(os.Environ())+len(extra)+1)
+	env := make([]string, 0, len(os.Environ())+len(extra)+2)
 	for _, entry := range os.Environ() {
 		k, _, _ := strings.Cut(entry, "=")
 		if !skip[k] {
@@ -45,6 +73,13 @@ func cleanTestEnv(t *testing.T, extra ...string) []string {
 		}
 	}
 	env = append(env, "XDG_CONFIG_HOME="+t.TempDir())
+	if covDir := strings.TrimSpace(os.Getenv("SUPAGENTS_TEST_GOCOVERDIR")); covDir != "" {
+		runDir, err := makeCovRunDir(covDir, "main-*")
+		if err != nil {
+			t.Fatalf("create GOCOVERDIR subdir: %v", err)
+		}
+		env = append(env, "GOCOVERDIR="+runDir)
+	}
 	return append(env, extra...)
 }
 
