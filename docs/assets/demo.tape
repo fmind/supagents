@@ -1,5 +1,5 @@
-# Reproducible offline supagents CLI demo (recorded with vhs 2.0.0 and ffmpeg 9.1.0).
-# Regenerate from docs/assets/: mise x vhs@2.0.0 ffmpeg@9.1.0 -- vhs demo.tape
+# Reproducible offline supagents CLI demo (recorded with vhs 2.0.1 and ffmpeg 7.1.6).
+# Regenerate from docs/assets/ with supagents, vhs, and ffmpeg on PATH: vhs demo.tape
 Require supagents
 Require ffmpeg
 
