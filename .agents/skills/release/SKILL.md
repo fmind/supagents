@@ -42,7 +42,7 @@ git push origin "refs/tags/vX.Y.Z"
 ### 4. Verify publication
 
 - Confirm GitHub Release assets and `checksums.txt` are published.
-- Confirm `Casks/supagents.rb` is updated by `fmind/homebrew-tap`'s `update.yml` workflow (dispatched using `HOMEBREW_TAP_TOKEN` with `Actions: Read and write` only) and `bucket/supagents.json` is updated by `fmind/scoop-bucket`'s `update.yml` workflow (dispatched using `SCOOP_BUCKET_TOKEN` with `Actions: Read and write` only) in the `release` GitHub environment.
+- Confirm `Casks/supagents.rb` is updated by `fmind/homebrew-tap`'s `update.yml` workflow and `bucket/supagents.json` is updated by `fmind/scoop-bucket`'s `update.yml` workflow (both dispatched using the shared `WORKFLOW_DISPATCH_TOKEN` with `Actions: Read and write` only) in the `release` GitHub environment.
 - Confirm `supagents` is listed accurately in both `fmind/homebrew-tap` and `fmind/scoop-bucket` `README.md` tables when onboarding or changing its description.
 - Verify provenance with `gh attestation verify <archive> --repo fmind/supagents --deny-self-hosted-runners --signer-workflow fmind/supagents/.github/workflows/cd.yml --source-ref refs/tags/vX.Y.Z` and test installation via `go install github.com/fmind/supagents/v6/cmd/supagents@vX.Y.Z`.
 

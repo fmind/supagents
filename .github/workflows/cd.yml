@@ -123,7 +123,7 @@ jobs:
       - name: Trigger Homebrew tap update
         if: ${{ steps.latest.outputs.tag == github.ref_name }}
         env:
-          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          GH_TOKEN: ${{ secrets.WORKFLOW_DISPATCH_TOKEN }}
           TAG: ${{ github.ref_name }}
           REPO: fmind/homebrew-tap
           WORKFLOW: update.yml
@@ -149,7 +149,7 @@ jobs:
       - name: Trigger Scoop bucket update
         if: ${{ steps.latest.outputs.tag == github.ref_name }}
         env:
-          GH_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
+          GH_TOKEN: ${{ secrets.WORKFLOW_DISPATCH_TOKEN }}
           TAG: ${{ github.ref_name }}
           REPO: fmind/scoop-bucket
           WORKFLOW: update.yml

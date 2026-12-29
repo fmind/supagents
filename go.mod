@@ -2,6 +2,8 @@ module github.com/fmind/supagents/v6
 
 go 1.27
 
+tool github.com/fmind/go-claims/cmd/go-claims
+
 ignore (
 	claims
 	docs
