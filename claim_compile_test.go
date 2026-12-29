@@ -27,14 +27,14 @@ func TestClaimInitBuildCheckCleanAllTargets(t *testing.T) {
 		dir := c.TempDir()
 
 		c.Step("Scaffold reviewer without --target", func() {
-			res := runCLI(c, dir, nil, "init", "reviewer", "--project")
+			res := runCLI(c, dir, nil, "init", "reviewer", "--scope", "project")
 			if res.code != 0 {
 				c.Fatalf("init exit %d: %s", res.code, res.stderr)
 			}
 		})
 
 		c.Step("Build strictly and verify Codex and Vibe TOML parse", func() {
-			res := runCLI(c, dir, nil, "build", "--project", "--strict")
+			res := runCLI(c, dir, nil, "build", "--scope", "project", "--strict")
 			if res.code != 0 || !strings.Contains(res.stdout, "13 written") {
 				c.Fatalf("build exit %d out=%q err=%q", res.code, res.stdout, res.stderr)
 			}
@@ -64,7 +64,7 @@ func TestClaimInitBuildCheckCleanAllTargets(t *testing.T) {
 		})
 
 		c.Step("Verify strict check reports 13 unchanged and 0 obsolete", func() {
-			res := runCLI(c, dir, nil, "check", "--project", "--strict")
+			res := runCLI(c, dir, nil, "check", "--scope", "project", "--strict")
 			if res.code != 0 || !strings.Contains(res.stdout, "13 unchanged, 0 obsolete") {
 				c.Fatalf("check exit %d out=%q err=%q", res.code, res.stdout, res.stderr)
 			}
@@ -74,11 +74,11 @@ func TestClaimInitBuildCheckCleanAllTargets(t *testing.T) {
 			if err := os.Remove(filepath.Join(dir, ".agents", "supagents", "reviewer.md")); err != nil {
 				c.Fatalf("remove source: %v", err)
 			}
-			dry := runCLI(c, dir, nil, "clean", "--project", "--dry-run")
+			dry := runCLI(c, dir, nil, "clean", "--scope", "project", "--dry-run")
 			if dry.code != 0 || !strings.Contains(dry.stdout, "would remove") {
 				c.Fatalf("dry clean exit %d out=%q err=%q", dry.code, dry.stdout, dry.stderr)
 			}
-			cl := runCLI(c, dir, nil, "clean", "--project")
+			cl := runCLI(c, dir, nil, "clean", "--scope", "project")
 			if cl.code != 0 || !strings.Contains(cl.stdout, "removed") {
 				c.Fatalf("clean exit %d out=%q err=%q", cl.code, cl.stdout, cl.stderr)
 			}
@@ -97,7 +97,7 @@ func TestClaimCheckDetectsDriftAndDiff(t *testing.T) {
 		dir := c.TempDir()
 		writeClaimFile(c, filepath.Join(dir, ".agents", "supagents", "agent.md"),
 			"---\nname: agent\ndescription: Test agent\nCLAUDE: {}\nCOPILOT: {}\n---\nInspect files.\n")
-		if res := runCLI(c, dir, nil, "build", "--project"); res.code != 0 {
+		if res := runCLI(c, dir, nil, "build", "--scope", "project"); res.code != 0 {
 			c.Fatalf("build exit %d: %s", res.code, res.stderr)
 		}
 
@@ -119,7 +119,7 @@ func TestClaimCheckDetectsDriftAndDiff(t *testing.T) {
 			c.Fatalf("remove copilot output: %v", err)
 		}
 
-		res := runCLI(c, dir, nil, "check", "--project", "--strict", "--diff")
+		res := runCLI(c, dir, nil, "check", "--scope", "project", "--strict", "--diff")
 		if res.code != 1 {
 			c.Fatalf("expected exit 1 on drift, got %d", res.code)
 		}
@@ -147,7 +147,7 @@ func TestClaimCustomConfigAndChezmoiLayout(t *testing.T) {
 		writeClaimFile(c, filepath.Join(srcDir, "reviewer.md"),
 			"---\nname: reviewer\ndescription: Review\nCODEX: {}\n---\nReview carefully.\n")
 
-		res := runCLI(c, dir, nil, "build", "--project", "--source-dir", srcDir, "--config", cfg)
+		res := runCLI(c, dir, nil, "build", "--scope", "project", "--source-dir", srcDir, "--config", cfg)
 		if res.code != 0 {
 			c.Fatalf("build exit %d: %s", res.code, res.stderr)
 		}

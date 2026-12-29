@@ -33,18 +33,18 @@ Show
 
 # Act 1: Scaffold a shared role targeting Claude Code and Codex.
 Sleep 350ms
-Type "supagents init reviewer --project --target claude --target codex"
+Type "supagents init reviewer --scope project --target claude --target codex"
 Enter
 Wait+Screen@10s /reviewer\.md/
 Sleep 1.8s
 
 # Act 2: Compile strictly and verify zero drift.
-Type "supagents build --project --strict"
+Type "supagents build --scope project --strict"
 Enter
 Wait+Screen@10s /2 written/
 Sleep 1.8s
 
-Type "supagents check --project --strict"
+Type "supagents check --scope project --strict"
 Enter
 Wait+Screen@10s /2 unchanged/
 Sleep 2.4s

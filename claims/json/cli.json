@@ -19,7 +19,7 @@
         "path": "claim_cli_test.go"
       },
       "status": "implemented",
-      "summary": "Bare invocations and invalid flags exit 2; --help and --version exit 0 without touching disk.",
+      "summary": "Bare invocations, invalid flags, and --source-dir without --scope exit 2; --help and --version exit 0 without touching disk.",
       "tags": [
         "cli",
         "exit-codes"
@@ -45,7 +45,7 @@
         "path": "claim_cli_test.go"
       },
       "status": "implemented",
-      "summary": "Supports --json output across commands and picks up SUPAGENTS_CONFIG and SUPAGENTS_SOURCE_DIR.",
+      "summary": "Supports unified --json output across commands and picks up SUPAGENTS_SCOPE, SUPAGENTS_CONFIG, and SUPAGENTS_SOURCE_DIR.",
       "tags": [
         "cli",
         "env",

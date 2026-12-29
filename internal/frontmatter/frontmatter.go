@@ -1,5 +1,5 @@
 // Package frontmatter provides Markdown frontmatter splitting, alias-free YAML
-// node parsing, deep cloning/merging, and partial extends validation.
+// node parsing, and deep cloning/merging helpers.
 package frontmatter
 
 import (
@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
@@ -18,8 +17,6 @@ import (
 )
 
 const (
-	// BodySlot is the placeholder substituted with child instructions in partials.
-	BodySlot = "{{BODY}}"
 	// MaxDepth bounds YAML nesting depth to guard against deeply nested payloads.
 	MaxDepth = 64
 	// MaxFrontmatterBytes bounds raw frontmatter YAML byte size before parsing.
@@ -28,31 +25,12 @@ const (
 	MaxNodes = 100_000
 )
 
-var (
-	// SourceFilenameRe matches valid concrete source filenames.
-	SourceFilenameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*\.md$`)
-	// PartialFilenameRe matches valid partial filenames.
-	PartialFilenameRe = regexp.MustCompile(`^_[a-z0-9][a-z0-9_-]*\.md$`)
-	// Directives lists recognized uppercase target directives.
-	Directives = []string{"OUTPUT", "APPEND_BODY"}
-)
-
-// ParseError reports a malformed source or partial that must be skipped.
+// ParseError reports malformed frontmatter or YAML input.
 type ParseError struct {
 	Message string
 }
 
 func (e *ParseError) Error() string { return e.Message }
-
-// InheritedPartialError reports failure caused by an already-reported partial error.
-type InheritedPartialError struct {
-	Message string
-}
-
-func (e *InheritedPartialError) Error() string { return e.Message }
-
-// Unwrap returns a ParseError view so callers checking *ParseError also match.
-func (e *InheritedPartialError) Unwrap() error { return &ParseError{Message: e.Message} }
 
 // IsUpperKey reports whether s has at least one uppercase letter and no lowercase letters.
 // This matches Python's str.isupper() semantics for target and directive keys.
@@ -422,48 +400,4 @@ func ComputeBody(sharedBody, appendBody string) string {
 		return tail
 	}
 	return head + "\n\n" + tail
-}
-
-// ParseExtends normalizes and validates an extends partial reference or non-empty list.
-func ParseExtends(node *yaml.Node) ([]string, error) {
-	if node == nil {
-		return nil, &ParseError{Message: "'extends' must be a partial name or non-empty list of partial names"}
-	}
-	var rawItems []string
-	switch node.Kind {
-	case yaml.ScalarNode:
-		if node.Tag != "!!str" {
-			return nil, &ParseError{Message: "'extends' must be a partial name or non-empty list of partial names"}
-		}
-		rawItems = []string{node.Value}
-	case yaml.SequenceNode:
-		if len(node.Content) == 0 {
-			return nil, &ParseError{Message: "'extends' must be a partial name or non-empty list of partial names"}
-		}
-		rawItems = make([]string, 0, len(node.Content))
-		for _, item := range node.Content {
-			if item.Kind != yaml.ScalarNode || item.Tag != "!!str" {
-				return nil, &ParseError{Message: "'extends' must be a partial name or non-empty list of partial names"}
-			}
-			rawItems = append(rawItems, item.Value)
-		}
-	default:
-		return nil, &ParseError{Message: "'extends' must be a partial name or non-empty list of partial names"}
-	}
-
-	out := make([]string, 0, len(rawItems))
-	for _, raw := range rawItems {
-		if raw == "" || raw != strings.TrimSpace(raw) || strings.ContainsAny(raw, `/\`) {
-			return nil, &ParseError{Message: fmt.Sprintf("invalid partial reference in 'extends': %q", raw)}
-		}
-		filename := raw
-		if !strings.HasSuffix(filename, ".md") {
-			filename += ".md"
-		}
-		if !PartialFilenameRe.MatchString(filename) {
-			return nil, &ParseError{Message: fmt.Sprintf("invalid partial reference in 'extends': %q; expected '_name' or '_name.md'", raw)}
-		}
-		out = append(out, filename)
-	}
-	return out, nil
 }

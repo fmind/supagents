@@ -1,4 +1,4 @@
-package checkhosts_test
+package hosts_test
 
 import (
 	"bytes"
@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fmind/supagents/v5/internal/checkhosts"
+	"github.com/fmind/supagents/v6/internal/hosts"
 )
 
 func TestProbeEmptyPathReportsUnavailable(t *testing.T) {
@@ -20,7 +20,7 @@ func TestProbeEmptyPathReportsUnavailable(t *testing.T) {
 	example := filepath.Join("..", "..", "examples", "reviewer.md")
 
 	var out bytes.Buffer
-	ok, err := checkhosts.Probe(t.Context(), example, &out)
+	ok, err := hosts.Probe(t.Context(), example, &out)
 	if err != nil {
 		t.Fatalf("Probe failed: %v", err)
 	}
@@ -32,7 +32,7 @@ func TestProbeEmptyPathReportsUnavailable(t *testing.T) {
 		t.Fatalf("got %d JSON lines, want 13", len(lines))
 	}
 	for _, line := range lines {
-		var rec checkhosts.Record
+		var rec hosts.Record
 		if err := json.Unmarshal([]byte(line), &rec); err != nil {
 			t.Fatalf("invalid JSON line %q: %v", line, err)
 		}
@@ -50,7 +50,7 @@ func TestProbeMissingReviewerNameFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if _, err := checkhosts.Probe(t.Context(), bad, &out); err == nil {
+	if _, err := hosts.Probe(t.Context(), bad, &out); err == nil {
 		t.Fatal("expected error when name: reviewer is missing")
 	}
 }
@@ -70,7 +70,7 @@ func TestProbeHandlesCRLFAndCanceledContext(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	ok, err := checkhosts.Probe(t.Context(), crlfPath, &out)
+	ok, err := hosts.Probe(t.Context(), crlfPath, &out)
 	if err != nil || !ok {
 		t.Fatalf("Probe(CRLF) = (%v, %v), want (true, nil)", ok, err)
 	}
@@ -78,7 +78,7 @@ func TestProbeHandlesCRLFAndCanceledContext(t *testing.T) {
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
 	var canceledOut bytes.Buffer
-	if _, err := checkhosts.Probe(canceled, crlfPath, &canceledOut); !errors.Is(err, context.Canceled) {
+	if _, err := hosts.Probe(canceled, crlfPath, &canceledOut); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Probe(canceled) err = %v, want context.Canceled", err)
 	}
 	if canceledOut.Len() != 0 {
@@ -101,11 +101,11 @@ func writeHostStub(t *testing.T, dir, name, unixScript, winScript string) {
 	}
 }
 
-func parseRecords(t *testing.T, raw string) map[string]checkhosts.Record {
+func parseRecords(t *testing.T, raw string) map[string]hosts.Record {
 	t.Helper()
-	out := make(map[string]checkhosts.Record)
+	out := make(map[string]hosts.Record)
 	for line := range strings.SplitSeq(strings.TrimSpace(raw), "\n") {
-		var rec checkhosts.Record
+		var rec hosts.Record
 		if err := json.Unmarshal([]byte(line), &rec); err != nil {
 			t.Fatalf("invalid JSON line %q: %v", line, err)
 		}
@@ -162,7 +162,7 @@ func TestProbeWithStubExecutables(t *testing.T) {
 	example := filepath.Join("..", "..", "examples", "reviewer.md")
 
 	var out bytes.Buffer
-	ok, err := checkhosts.Probe(t.Context(), example, &out)
+	ok, err := hosts.Probe(t.Context(), example, &out)
 	if err != nil {
 		t.Fatalf("Probe error: %v", err)
 	}

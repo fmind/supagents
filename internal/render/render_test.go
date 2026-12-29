@@ -11,12 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/go-cmp/cmp"
 	"github.com/pelletier/go-toml/v2"
 	"go.yaml.in/yaml/v4"
 
-	"github.com/fmind/supagents/v5/internal/frontmatter"
-	"github.com/fmind/supagents/v5/internal/render"
+	"github.com/fmind/supagents/v6/internal/frontmatter"
+	"github.com/fmind/supagents/v6/internal/render"
 )
 
 func TestMarkerAndHasMarker(t *testing.T) {
@@ -193,7 +192,7 @@ func TestEncodeTOMLMultilineQuotes(t *testing.T) {
 	}
 	for _, body := range cases {
 		fm := frontmatter.NewMapping()
-		out, err := render.Output("agent.md", fm, body, "toml", "developer_instructions")
+		out, err := render.Output("agent.md", fm, body, render.FormatTOML, "developer_instructions")
 		if err != nil {
 			t.Fatalf("Output(%q): %v", body, err)
 		}
@@ -202,8 +201,8 @@ func TestEncodeTOMLMultilineQuotes(t *testing.T) {
 			t.Fatalf("toml.Unmarshal failed for %q:\n%s\nerr: %v", body, out, err)
 		}
 		want := strings.TrimRight(body, "\n") + "\n"
-		if diff := cmp.Diff(want, parsed["developer_instructions"]); diff != "" {
-			t.Fatalf("body diff (-want +got):\n%s\ntoml:\n%s", diff, out)
+		if parsed["developer_instructions"] != want {
+			t.Fatalf("body = %q, want %q\ntoml:\n%s", parsed["developer_instructions"], want, out)
 		}
 	}
 }
@@ -362,7 +361,7 @@ func FuzzEncodeTOML(f *testing.F) {
 	f.Add("back\\slash\n\r\t\x00")
 	f.Fuzz(func(t *testing.T, body string) {
 		fm := frontmatter.NewMapping()
-		out, err := render.Output("fuzz.md", fm, body, "toml", "developer_instructions")
+		out, err := render.Output("fuzz.md", fm, body, render.FormatTOML, "developer_instructions")
 		if err != nil {
 			return
 		}

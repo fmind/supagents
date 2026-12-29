@@ -1,16 +1,16 @@
 //go:build hosts
 
-package checkhosts_test
+package hosts_test
 
 import (
 	"os"
 	"testing"
 
-	"github.com/fmind/supagents/v5/internal/checkhosts"
+	"github.com/fmind/supagents/v6/internal/hosts"
 )
 
 func TestHosts(t *testing.T) {
-	ok, err := checkhosts.Probe(t.Context(), "../../examples/reviewer.md", os.Stdout)
+	ok, err := hosts.Probe(t.Context(), "../../examples/reviewer.md", os.Stdout)
 	if err != nil {
 		t.Fatalf("hosts probe failed: %v", err)
 	}

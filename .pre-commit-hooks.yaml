@@ -2,7 +2,7 @@
 - id: supagents-build
   name: supagents build
   description: Maintain shared subagent instructions across AI coding tools.
-  entry: supagents build --project --strict
+  entry: supagents build --scope project --strict
   language: golang
   pass_filenames: false
   files: ^\.agents/supagents/[^/]+\.md$

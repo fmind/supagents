@@ -13,8 +13,8 @@ import (
 
 	"golang.org/x/term"
 
-	supagents "github.com/fmind/supagents/v5"
-	"github.com/fmind/supagents/v5/internal/fsutil"
+	supagents "github.com/fmind/supagents/v6"
+	"github.com/fmind/supagents/v6/internal/fsutil"
 )
 
 type colorConfig struct {
@@ -249,6 +249,16 @@ type jsonCheckPayload struct {
 	Diffs             map[string]string `json:"diffs,omitzero"`
 }
 
+type jsonListPayload struct {
+	OK        bool          `json:"ok"`
+	Command   string        `json:"command"`
+	Scope     string        `json:"scope"`
+	SourceDir string        `json:"source_dir"`
+	Mappings  []jsonMapping `json:"mappings"`
+	Warnings  []jsonIssue   `json:"warnings"`
+	Errors    []jsonIssue   `json:"errors"`
+}
+
 func nonNilSlice[T any](s []T) []T {
 	if s == nil {
 		return []T{}
@@ -343,6 +353,19 @@ func checkJSONPayload(
 	return payload
 }
 
+func listJSONPayload(res supagents.ListResult, failed bool, scope supagents.Scope, sourceDir string) jsonListPayload {
+	warnings, errs, mappings := collectIssuesAndMappings(res.Sources, res.FatalErrors, res.Plans)
+	return jsonListPayload{
+		OK:        !failed,
+		Command:   "list",
+		Scope:     string(scope),
+		SourceDir: sourceDir,
+		Mappings:  mappings,
+		Warnings:  warnings,
+		Errors:    errs,
+	}
+}
+
 // SanitizeTTYText escapes C0/C1 control characters (including \r, \n, \t, and ESC),
 // Unicode line separators, and bidi spoofing runes so untrusted text cannot spoof terminal output.
 func SanitizeTTYText(s string) string {
@@ -363,11 +386,11 @@ func SanitizeDiffForTTY(s string) string {
 }
 
 func renderBuildSummary(stdout io.Writer, res supagents.BuildResult, diffs []string, noWrite, verbose bool, cc colorConfig) error {
-	return renderSummaryTable(stdout, res.Plans, res.Written, res.Unchanged, nil, diffs, false, noWrite, verbose, res.WarningCount(), len(res.FatalErrors)+res.ErrorCount(), cc)
+	return renderSummaryTable(stdout, res.Plans, res.Written, res.Unchanged, nil, diffs, false, noWrite, verbose, res.WarningCount(), res.ErrorCount(), cc)
 }
 
 func renderCheckSummary(stdout io.Writer, res supagents.CheckResult, diffs []string, verbose bool, cc colorConfig) error {
-	return renderSummaryTable(stdout, res.Plans, res.Changed, res.Unchanged, res.Obsolete, diffs, true, true, verbose, res.WarningCount(), len(res.FatalErrors)+res.ErrorCount(), cc)
+	return renderSummaryTable(stdout, res.Plans, res.Changed, res.Unchanged, res.Obsolete, diffs, true, true, verbose, res.WarningCount(), res.ErrorCount(), cc)
 }
 
 func renderSummaryTable(

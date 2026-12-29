@@ -8,14 +8,81 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
 	"go.yaml.in/yaml/v4"
 
-	"github.com/fmind/supagents/v5/internal/frontmatter"
-	"github.com/fmind/supagents/v5/internal/fsutil"
+	"github.com/fmind/supagents/v6/internal/frontmatter"
+	"github.com/fmind/supagents/v6/internal/fsutil"
 )
+
+// BodySlot is the placeholder substituted with child instructions in partials.
+const BodySlot = "{{BODY}}"
+
+var (
+	// SourceFilenameRe matches valid concrete source filenames.
+	SourceFilenameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*\.md$`)
+	// PartialFilenameRe matches valid partial filenames.
+	PartialFilenameRe = regexp.MustCompile(`^_[a-z0-9][a-z0-9_-]*\.md$`)
+	// Directives lists recognized uppercase target directives.
+	Directives = []string{"OUTPUT", "APPEND_BODY"}
+)
+
+// InheritedPartialError reports failure caused by an already-reported partial error.
+type InheritedPartialError struct {
+	Message string
+}
+
+func (e *InheritedPartialError) Error() string { return e.Message }
+
+// Unwrap returns a ParseError view so callers checking *frontmatter.ParseError also match.
+func (e *InheritedPartialError) Unwrap() error { return &frontmatter.ParseError{Message: e.Message} }
+
+// ParseExtends normalizes and validates an extends partial reference or non-empty list.
+func ParseExtends(node *yaml.Node) ([]string, error) {
+	if node == nil {
+		return nil, &frontmatter.ParseError{Message: "'extends' must be a partial name or non-empty list of partial names"}
+	}
+	var rawItems []string
+	switch node.Kind {
+	case yaml.ScalarNode:
+		if node.Tag != "!!str" {
+			return nil, &frontmatter.ParseError{Message: "'extends' must be a partial name or non-empty list of partial names"}
+		}
+		rawItems = []string{node.Value}
+	case yaml.SequenceNode:
+		if len(node.Content) == 0 {
+			return nil, &frontmatter.ParseError{Message: "'extends' must be a partial name or non-empty list of partial names"}
+		}
+		rawItems = make([]string, 0, len(node.Content))
+		for _, item := range node.Content {
+			if item.Kind != yaml.ScalarNode || item.Tag != "!!str" {
+				return nil, &frontmatter.ParseError{Message: "'extends' must be a partial name or non-empty list of partial names"}
+			}
+			rawItems = append(rawItems, item.Value)
+		}
+	default:
+		return nil, &frontmatter.ParseError{Message: "'extends' must be a partial name or non-empty list of partial names"}
+	}
+
+	out := make([]string, 0, len(rawItems))
+	for _, raw := range rawItems {
+		if raw == "" || raw != strings.TrimSpace(raw) || strings.ContainsAny(raw, `/\`) {
+			return nil, &frontmatter.ParseError{Message: fmt.Sprintf("invalid partial reference in 'extends': %q", raw)}
+		}
+		filename := raw
+		if !strings.HasSuffix(filename, ".md") {
+			filename += ".md"
+		}
+		if !PartialFilenameRe.MatchString(filename) {
+			return nil, &frontmatter.ParseError{Message: fmt.Sprintf("invalid partial reference in 'extends': %q; expected '_name' or '_name.md'", raw)}
+		}
+		out = append(out, filename)
+	}
+	return out, nil
+}
 
 // PathError pairs a failing filesystem path with a human-readable diagnostic and optional underlying error.
 type PathError struct {
@@ -132,7 +199,7 @@ func parseTargetBlock(name string, value *yaml.Node, src *Source) *TargetBlock {
 				src.Warnings = append(src.Warnings, fmt.Sprintf("directive 'APPEND_BODY' in target %q must be a string; ignored", name))
 			}
 		default:
-			src.Warnings = append(src.Warnings, fmt.Sprintf("unknown directive %q in target %q (known: %s)", key, name, strings.Join(frontmatter.Directives, ", ")))
+			src.Warnings = append(src.Warnings, fmt.Sprintf("unknown directive %q in target %q (known: %s)", key, name, strings.Join(Directives, ", ")))
 		}
 	}
 	return tb
@@ -248,10 +315,10 @@ type cachedRaw struct {
 }
 
 func parseSingle(path, root string, knownTargets map[string]bool, partial bool, allowedRoot string, scopeRoot *fsutil.ScopeRoot) (cachedRaw, error) {
-	re := frontmatter.SourceFilenameRe
+	re := SourceFilenameRe
 	kind := "source"
 	if partial {
-		re = frontmatter.PartialFilenameRe
+		re = PartialFilenameRe
 		kind = "partial"
 	}
 	base := filepath.Base(path)
@@ -272,7 +339,7 @@ func parseSingle(path, root string, knownTargets map[string]bool, partial bool, 
 	}
 	var extendsList []string
 	if extNode := frontmatter.MapGet(fm, "extends"); extNode != nil {
-		extendsList, err = frontmatter.ParseExtends(extNode)
+		extendsList, err = ParseExtends(extNode)
 		if err != nil {
 			return cachedRaw{}, err
 		}
@@ -280,7 +347,7 @@ func parseSingle(path, root string, knownTargets map[string]bool, partial bool, 
 	if !partial && len(extendsList) == 0 && strings.TrimSpace(body) == "" {
 		return cachedRaw{}, &frontmatter.ParseError{Message: "body must contain non-whitespace content"}
 	}
-	if partial && strings.Count(body, frontmatter.BodySlot) > 1 {
+	if partial && strings.Count(body, BodySlot) > 1 {
 		return cachedRaw{}, &frontmatter.ParseError{Message: "partial body may contain at most one {{BODY}} placeholder"}
 	}
 	relPath := base
@@ -321,7 +388,7 @@ func mergeBody(baseBody, childBody string, isPartial bool) (string, error) {
 		}
 		return childBody, nil
 	}
-	if !strings.Contains(baseBody, frontmatter.BodySlot) {
+	if !strings.Contains(baseBody, BodySlot) {
 		if cStripped == "" {
 			return baseBody, nil
 		}
@@ -335,11 +402,11 @@ func mergeBody(baseBody, childBody string, isPartial bool) (string, error) {
 	}
 	cTrimmed := strings.Trim(childBody, "\n")
 	replacement := cTrimmed
-	if isPartial && !strings.Contains(childBody, frontmatter.BodySlot) {
-		replacement = cTrimmed + "\n\n" + frontmatter.BodySlot
+	if isPartial && !strings.Contains(childBody, BodySlot) {
+		replacement = cTrimmed + "\n\n" + BodySlot
 	}
-	merged := strings.Trim(strings.Replace(baseBody, frontmatter.BodySlot, replacement, 1), "\n")
-	if isPartial && strings.Count(merged, frontmatter.BodySlot) > 1 {
+	merged := strings.Trim(strings.Replace(baseBody, BodySlot, replacement, 1), "\n")
+	if isPartial && strings.Count(merged, BodySlot) > 1 {
 		return "", &frontmatter.ParseError{Message: "merged partial body may contain at most one {{BODY}} placeholder"}
 	}
 	return merged, nil

@@ -1,6 +1,7 @@
 package supagents
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -9,8 +10,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/fmind/supagents/v5/internal/frontmatter"
-	"github.com/fmind/supagents/v5/internal/fsutil"
+	"github.com/fmind/supagents/v6/internal/frontmatter"
+	"github.com/fmind/supagents/v6/internal/fsutil"
+	"github.com/fmind/supagents/v6/internal/sources"
+	"github.com/fmind/supagents/v6/internal/targets"
 )
 
 // InitResult summarizes a created or previewed source file.
@@ -21,11 +24,12 @@ type InitResult struct {
 
 // InitOptions configures InitSource.
 // Empty or nil Targets scaffolds all configured targets.
+// Relative SourceDir values resolve against CWD and require an explicit Scope.
 type InitOptions struct {
-	Stem      string
 	Scope     Scope
 	Config    *Config
 	CWD       string
+	HomeDir   string
 	Targets   []string
 	SourceDir string
 	Force     bool
@@ -35,34 +39,40 @@ type InitOptions struct {
 // ValidateSourceName strips an optional trailing .md suffix and validates the source stem.
 func ValidateSourceName(name string) (string, error) {
 	stem := strings.TrimSuffix(name, ".md")
-	if !frontmatter.SourceFilenameRe.MatchString(stem + ".md") {
+	if !sources.SourceFilenameRe.MatchString(stem + ".md") {
 		return "", fmt.Errorf("name %q must match ^[a-z0-9][a-z0-9_-]*$ (lowercase letters, digits, '-_')", name)
 	}
 	return stem, nil
 }
 
-// InitSource validates and scaffolds a new source Markdown file.
-func InitSource(opts InitOptions) (InitResult, error) {
-	stem, err := ValidateSourceName(opts.Stem)
+// InitSource validates and scaffolds a new source Markdown file named name.
+func InitSource(ctx context.Context, name string, opts InitOptions) (InitResult, error) {
+	stem, err := ValidateSourceName(name)
 	if err != nil {
 		return InitResult{}, err
 	}
-	resolved, err := resolveOpts(Options{
-		Scope:   opts.Scope,
-		Config:  opts.Config,
-		CWD:     opts.CWD,
-		Targets: opts.Targets,
+	resolved, err := resolveOpts(ctx, Options{
+		Scope:     opts.Scope,
+		Config:    opts.Config,
+		CWD:       opts.CWD,
+		HomeDir:   opts.HomeDir,
+		Targets:   opts.Targets,
+		SourceDir: opts.SourceDir,
 	}, opts.DryRun, false)
 	if err != nil {
 		return InitResult{}, err
 	}
 	var selected []string
 	if resolved.targets == nil {
-		selected = resolved.config.TargetNames()
+		for _, name := range resolved.config.TargetNames() {
+			if tc, ok := resolved.config.Target(name); ok && targetScopePath(tc, resolved.scope) != "" {
+				selected = append(selected, name)
+			}
+		}
 	} else {
 		selected = slices.Sorted(maps.Keys(resolved.targets))
 	}
-	effectiveDir, scopeDir, err := resolveInitDir(resolved.scope, resolved.cwd, opts.SourceDir)
+	effectiveDir, scopeDir, err := resolveInitDir(resolved)
 	if err != nil {
 		return InitResult{}, fmt.Errorf("cannot resolve source directory: %w", err)
 	}
@@ -73,18 +83,21 @@ func InitSource(opts InitOptions) (InitResult, error) {
 
 	fm := frontmatter.NewMapping()
 	frontmatter.MapSet(fm, frontmatter.StringNode("name"), frontmatter.StringNode(stem))
-	frontmatter.MapSet(fm, frontmatter.StringNode("description"), frontmatter.StringNode("TODO — describe when this agent should be invoked."))
+	frontmatter.MapSet(fm, frontmatter.StringNode("description"), frontmatter.StringNode("TODO: describe when this agent should be invoked."))
 	for _, key := range selected {
-		frontmatter.MapSet(fm, frontmatter.StringNode(key), targetInitDefaults(key))
+		frontmatter.MapSet(fm, frontmatter.StringNode(key), targets.InitDefaults(key))
 	}
 	dumped, err := frontmatter.DumpYAML(fm)
 	if err != nil {
 		return InitResult{}, err
 	}
 	title := titleCaseStem(stem)
-	content := fmt.Sprintf("---\n%s---\n\n# %s\n\nYou are the specialized %s agent. TODO — describe persona and capabilities.\n", dumped, title, stem)
+	content := fmt.Sprintf("---\n%s---\n\n# %s\n\nYou are the specialized %s agent. TODO: describe persona and capabilities.\n", dumped, title, stem)
 	if !opts.DryRun {
-		if err := writeInitFile(scopeDir, targetPath, content, opts.SourceDir != "", opts.Force); err != nil {
+		if err := ctx.Err(); err != nil {
+			return InitResult{}, err
+		}
+		if err := writeInitFile(scopeDir, targetPath, content, resolved.sourceDir != "", opts.Force); err != nil {
 			return InitResult{}, fmt.Errorf("could not initialize %s: %w", targetPath, err)
 		}
 	}
@@ -107,19 +120,15 @@ func writeInitFile(scopeDir, targetPath, content string, ensureScope, force bool
 	return err
 }
 
-func resolveInitDir(scope Scope, cwd, sourceDir string) (absDir, scopeDir string, err error) {
-	if sourceDir != "" {
-		expanded, err := fsutil.ExpandUser(sourceDir)
-		if err != nil {
-			return "", "", err
-		}
-		abs, err := filepath.Abs(expanded)
+func resolveInitDir(opts resolvedOptions) (absDir, scopeDir string, err error) {
+	if opts.sourceDir != "" {
+		abs, err := filepath.Abs(opts.sourceDir)
 		if err != nil {
 			return "", "", err
 		}
 		return abs, abs, nil
 	}
-	dir, err := SourceRoot(scope, cwd)
+	dir, err := SourceRoot(opts.scope, opts.cwd, opts.homeDir)
 	if err != nil {
 		return "", "", err
 	}
@@ -127,7 +136,7 @@ func resolveInitDir(scope Scope, cwd, sourceDir string) (absDir, scopeDir string
 	if err != nil {
 		return "", "", err
 	}
-	scopeDir, err = scopeRootDir(scope, cwd)
+	scopeDir, err = scopeRootDir(opts.scope, opts.cwd, opts.homeDir)
 	if err != nil {
 		return "", "", err
 	}

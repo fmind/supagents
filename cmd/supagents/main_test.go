@@ -33,6 +33,7 @@ func cleanTestEnv(t *testing.T, extra ...string) []string {
 		"CLICOLOR_FORCE":       true,
 		"CLICOLOR":             true,
 		"SUPAGENTS_CONFIG":     true,
+		"SUPAGENTS_SCOPE":      true,
 		"SUPAGENTS_SOURCE_DIR": true,
 		"XDG_CONFIG_HOME":      true,
 	}
@@ -98,8 +99,9 @@ func TestCLIBinary(t *testing.T) {
 		{"build", "--unknown-flag"},
 		{"build", "--check"},
 		{"list", "--color=bogus"},
-		{"list", "--version", "--project"},
-		{"--version", "build", "--project"},
+		{"list", "--scope=bogus"},
+		{"list", "--version", "--scope", "project"},
+		{"--version", "build", "--scope", "project"},
 	} {
 		bad := exec.CommandContext(t.Context(), bin, tc...)
 		bad.Env = env
@@ -150,14 +152,14 @@ func TestCLIBinary(t *testing.T) {
 	}
 
 	colorDir := t.TempDir()
-	alwaysCmd := exec.CommandContext(t.Context(), bin, "list", "--project", "--color=always")
+	alwaysCmd := exec.CommandContext(t.Context(), bin, "list", "--scope", "project", "--color=always")
 	alwaysCmd.Dir = colorDir
 	alwaysCmd.Env = cleanTestEnv(t, "NO_COLOR=1")
 	alwaysOut, err := alwaysCmd.Output()
 	if err != nil || !strings.Contains(string(alwaysOut), "\x1b[") {
 		t.Fatalf("--color=always under NO_COLOR=1 = (%q, %v), want ANSI", alwaysOut, err)
 	}
-	clicolorOff := exec.CommandContext(t.Context(), bin, "list", "--project")
+	clicolorOff := exec.CommandContext(t.Context(), bin, "list", "--scope", "project")
 	clicolorOff.Dir = colorDir
 	clicolorOff.Env = cleanTestEnv(t, "CLICOLOR=0")
 	offOut, err := clicolorOff.Output()

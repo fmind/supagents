@@ -1,4 +1,4 @@
-module github.com/fmind/supagents/v5/tools/govulncheck
+module github.com/fmind/supagents/v6/tools/govulncheck
 
 go 1.27
 

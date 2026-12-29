@@ -5,28 +5,27 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
-	"github.com/google/go-cmp/cmp"
-
-	supagents "github.com/fmind/supagents/v5"
+	supagents "github.com/fmind/supagents/v6"
 )
 
 func TestDefaultTargets(t *testing.T) {
 	t.Parallel()
 	cfg := supagents.DefaultConfig()
 	want := []string{"AGY", "CLAUDE", "CODEX", "COPILOT", "CURSOR", "FACTORY", "GEMINI", "GROK", "KILO", "KIRO", "OPENCODE", "PI", "VIBE"}
-	if diff := cmp.Diff(want, cfg.TargetNames()); diff != "" {
-		t.Fatalf("TargetNames diff (-want +got):\n%s", diff)
+	if !slices.Equal(want, cfg.TargetNames()) {
+		t.Fatalf("TargetNames = %v, want %v", cfg.TargetNames(), want)
 	}
 	copilot, _ := cfg.Target("copilot")
 	if copilot.FilenameSuffix != ".agent.md" {
 		t.Errorf("COPILOT suffix = %q, want .agent.md", copilot.FilenameSuffix)
 	}
 	codex, _ := cfg.Target("CODEX")
-	if codex.Format != supagents.FormatTOML || codex.FilenameSuffix != ".toml" || codex.BodyKey != "developer_instructions" {
-		t.Errorf("CODEX = %+v, want TOML .toml developer_instructions", codex)
+	if codex.Format != supagents.FormatTOML || codex.FilenameSuffix != ".toml" || codex.BodyKey != "developer_instructions" || !slices.Equal(codex.RequiredFields, []string{"name", "description"}) {
+		t.Errorf("CODEX = %+v, want TOML .toml developer_instructions [name description]", codex)
 	}
 	vibe, _ := cfg.Target("VIBE")
 	if vibe.Format != supagents.FormatTOML || vibe.FilenameSuffix != ".toml" || vibe.BodyKey != "instructions" {
@@ -99,7 +98,7 @@ func TestLoadConfigOverridesAndValidation(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(srcDir, "agent.md"), []byte("---\nname: agent\nCLAUDE: {}\n---\nBody.\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		globalOnlyRes, err := supagents.Build(supagents.BuildOptions{Scope: supagents.ScopeProject, Config: cfg, CWD: repo})
+		globalOnlyRes, err := supagents.Build(t.Context(), supagents.BuildOptions{Scope: supagents.ScopeProject, Config: cfg, CWD: repo})
 		if err != nil || globalOnlyRes.ErrorCount() == 0 {
 			t.Fatalf("global_path-only override must refuse symlinked project output dir: err=%v res=%+v", err, globalOnlyRes)
 		}
@@ -120,14 +119,29 @@ func TestLoadConfigOverridesAndValidation(t *testing.T) {
 		if err := os.Symlink(inScopeOut, filepath.Join(repo, ".claude", "agents")); err != nil {
 			t.Fatal(err)
 		}
-		globalInScope, err := supagents.Build(supagents.BuildOptions{Scope: supagents.ScopeProject, Config: cfg, CWD: repo})
+		globalInScope, err := supagents.Build(t.Context(), supagents.BuildOptions{Scope: supagents.ScopeProject, Config: cfg, CWD: repo})
 		if err != nil || globalInScope.ErrorCount() == 0 {
 			t.Fatalf("global_path-only override must refuse in-scope symlinked project dir: err=%v res=%+v", err, globalInScope)
 		}
-		explicitInScope, err := supagents.Build(supagents.BuildOptions{Scope: supagents.ScopeProject, Config: projCfg, CWD: repo})
-		if err != nil || explicitInScope.ErrorCount() > 0 || len(explicitInScope.Written) != 1 {
+		explicitInScope, err := supagents.Build(t.Context(), supagents.BuildOptions{Scope: supagents.ScopeProject, Config: projCfg, CWD: repo})
+		if err != nil || !explicitInScope.OK(true) || len(explicitInScope.Written) != 1 {
 			t.Fatalf("explicit project_path should allow in-scope symlinked project dir: err=%v res=%+v", err, explicitInScope)
 		}
+	}
+
+	// Project-only custom target and required_fields parse cleanly.
+	customPath := filepath.Join(dir, "custom-proj-only.yaml")
+	customYAML := "targets:\n  LOCALONLY:\n    project_path: .localonly/agents\n    required_fields: [name, team]\n"
+	if err := os.WriteFile(customPath, []byte(customYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	customCfg, err := supagents.LoadConfig(customPath)
+	if err != nil {
+		t.Fatalf("LoadConfig(project-only custom target) failed: %v", err)
+	}
+	localOnly, ok := customCfg.Target("LOCALONLY")
+	if !ok || localOnly.ProjectPath != ".localonly/agents" || localOnly.GlobalPath != "" || !slices.Equal(localOnly.RequiredFields, []string{"name", "team"}) {
+		t.Fatalf("unexpected LOCALONLY target: ok=%v tc=%+v", ok, localOnly)
 	}
 
 	badCases := []struct {
@@ -144,7 +158,9 @@ func TestLoadConfigOverridesAndValidation(t *testing.T) {
 		{"empty_path", "targets:\n  CLAUDE:\n    project_path: \"\"\n", "non-empty"},
 		{"alias", "targets:\n  a: &a\n    global_path: ~/.a\n    project_path: .a\n  b: *a\n", "aliases"},
 		{"non_alpha_name", "targets:\n  \"123\":\n    global_path: ~/.x\n    project_path: .x\n", "uppercase form"},
-		{"missing_pair", "targets:\n  MYTOOL:\n    global_path: ~/.my\n", "requires both"},
+		{"missing_both_paths", "targets:\n  MYTOOL: {}\n", "at least one of global_path or project_path"},
+		{"bad_required_fields_type", "targets:\n  CLAUDE:\n    required_fields: name\n", "required_fields"},
+		{"bad_required_fields_entry", "targets:\n  CLAUDE:\n    required_fields: [\"bad field\"]\n", "required_fields"},
 		{"multi_doc", "targets: {}\n---\nextra: true\n", "single YAML document"},
 		{"empty_suffix", "targets:\n  CODEX:\n    filename_suffix: \"\"\n", "filename_suffix"},
 		{"dot_suffix", "targets:\n  CLAUDE:\n    filename_suffix: \".\"\n", "filename_suffix"},
@@ -285,7 +301,7 @@ func TestTargetConfigValidateIsPureAndLazyHomeExpansion(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(srcDir, "agent.md"), []byte("---\nname: agent\nFOO: {}\n---\nBody.\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	listed, err := supagents.List(supagents.Options{Scope: supagents.ScopeGlobal, Config: cfg, CWD: t.TempDir()})
+	listed, err := supagents.List(t.Context(), supagents.Options{Scope: supagents.ScopeGlobal, Config: cfg, CWD: t.TempDir()})
 	if err != nil || len(listed.Plans) != 1 || listed.Plans[0].OutputPath != filepath.Join(home, ".foo", "agent.md") {
 		t.Fatalf("global List = (err=%v, plans=%+v)", err, listed.Plans)
 	}
@@ -295,10 +311,10 @@ func TestInvalidScopeAndTargetNameFailClosed(t *testing.T) {
 	t.Parallel()
 	cwd := t.TempDir()
 	for _, bad := range []supagents.Scope{"PROJECT", "local", "global "} {
-		if _, err := supagents.SourceRoot(bad, cwd); err == nil {
+		if _, err := supagents.SourceRoot(bad, cwd, ""); err == nil {
 			t.Errorf("SourceRoot(%q) should fail", bad)
 		}
-		if _, err := supagents.List(supagents.Options{Scope: bad, CWD: cwd}); err == nil {
+		if _, err := supagents.List(t.Context(), supagents.Options{Scope: bad, CWD: cwd}); err == nil {
 			t.Errorf("List(%q) should fail", bad)
 		}
 	}
@@ -373,19 +389,19 @@ func TestConfigValidateTargetsAndErrUnknownTarget(t *testing.T) {
 
 	cwd := t.TempDir()
 	unknown := []string{"NO_SUCH_TARGET"}
-	if _, err := supagents.Build(supagents.BuildOptions{Scope: supagents.ScopeProject, Config: cfg, CWD: cwd, Targets: unknown}); !errors.Is(err, supagents.ErrUnknownTarget) {
+	if _, err := supagents.Build(t.Context(), supagents.BuildOptions{Scope: supagents.ScopeProject, Config: cfg, CWD: cwd, Targets: unknown}); !errors.Is(err, supagents.ErrUnknownTarget) {
 		t.Errorf("Build err = %v, want ErrUnknownTarget", err)
 	}
-	if _, err := supagents.Check(supagents.Options{Scope: supagents.ScopeProject, Config: cfg, CWD: cwd, Targets: unknown}); !errors.Is(err, supagents.ErrUnknownTarget) {
+	if _, err := supagents.Check(t.Context(), supagents.Options{Scope: supagents.ScopeProject, Config: cfg, CWD: cwd, Targets: unknown}); !errors.Is(err, supagents.ErrUnknownTarget) {
 		t.Errorf("Check err = %v, want ErrUnknownTarget", err)
 	}
-	if _, err := supagents.List(supagents.Options{Scope: supagents.ScopeProject, Config: cfg, CWD: cwd, Targets: unknown}); !errors.Is(err, supagents.ErrUnknownTarget) {
+	if _, err := supagents.List(t.Context(), supagents.Options{Scope: supagents.ScopeProject, Config: cfg, CWD: cwd, Targets: unknown}); !errors.Is(err, supagents.ErrUnknownTarget) {
 		t.Errorf("List err = %v, want ErrUnknownTarget", err)
 	}
-	if _, err := supagents.PlanClean(supagents.Options{Scope: supagents.ScopeProject, Config: cfg, CWD: cwd, Targets: unknown}); !errors.Is(err, supagents.ErrUnknownTarget) {
+	if _, err := supagents.PlanClean(t.Context(), supagents.Options{Scope: supagents.ScopeProject, Config: cfg, CWD: cwd, Targets: unknown}); !errors.Is(err, supagents.ErrUnknownTarget) {
 		t.Errorf("PlanClean err = %v, want ErrUnknownTarget", err)
 	}
-	if _, err := supagents.InitSource(supagents.InitOptions{Stem: "reviewer", Scope: supagents.ScopeProject, Config: cfg, CWD: cwd, Targets: unknown}); !errors.Is(err, supagents.ErrUnknownTarget) {
+	if _, err := supagents.InitSource(t.Context(), "reviewer", supagents.InitOptions{Scope: supagents.ScopeProject, Config: cfg, CWD: cwd, Targets: unknown}); !errors.Is(err, supagents.ErrUnknownTarget) {
 		t.Errorf("InitSource err = %v, want ErrUnknownTarget", err)
 	}
 }

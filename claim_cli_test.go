@@ -21,7 +21,7 @@ func TestClaimCLIExitCodesAndHelp(t *testing.T) {
 	modCLI.Test(t, claims.Spec{
 		ID:          "CLI-EXIT",
 		Title:       "CLI honors side-effect-free help, version, and POSIX exit codes",
-		Description: "Bare invocations and invalid flags exit 2; --help and --version exit 0 without touching disk.",
+		Description: "Bare invocations, invalid flags, and --source-dir without --scope exit 2; --help and --version exit 0 without touching disk.",
 		Tags:        []string{"cli", "exit-codes"},
 	}, func(c *claims.C) {
 		dir := c.TempDir()
@@ -34,8 +34,11 @@ func TestClaimCLIExitCodesAndHelp(t *testing.T) {
 		if res := runCLI(c, dir, nil, "--help"); res.code != 0 || !strings.Contains(res.stdout, "build") {
 			c.Fatalf("help got code=%d out=%q", res.code, res.stdout)
 		}
-		if res := runCLI(c, dir, nil, "build", "--project", "--global"); res.code != 2 {
-			c.Fatalf("conflicting scope exit %d, want 2", res.code)
+		if res := runCLI(c, dir, nil, "build", "--scope", "invalid"); res.code != 2 {
+			c.Fatalf("invalid scope exit %d, want 2", res.code)
+		}
+		if res := runCLI(c, dir, nil, "build", "--source-dir", dir); res.code != 2 {
+			c.Fatalf("--source-dir without --scope exit %d, want 2", res.code)
 		}
 		if res := runCLI(c, dir, nil, "build", "--no-such-flag"); res.code != 2 {
 			c.Fatalf("unknown flag exit %d, want 2", res.code)
@@ -52,7 +55,7 @@ func TestClaimCLIJSONAndEnvOverrides(t *testing.T) {
 	modCLI.Test(t, claims.Spec{
 		ID:          "CLI-JSON",
 		Title:       "Commands emit schema-stable JSON envelopes and honor SUPAGENTS_* env vars",
-		Description: "Supports --json output across commands and picks up SUPAGENTS_CONFIG and SUPAGENTS_SOURCE_DIR.",
+		Description: "Supports unified --json output across commands and picks up SUPAGENTS_SCOPE, SUPAGENTS_CONFIG, and SUPAGENTS_SOURCE_DIR.",
 		Tags:        []string{"cli", "json", "env"},
 	}, func(c *claims.C) {
 		dir := c.TempDir()
@@ -63,10 +66,11 @@ func TestClaimCLIJSONAndEnvOverrides(t *testing.T) {
 		writeClaimFile(c, srcFile, "---\nname: agent\nCLAUDE: {}\n---\nBody.\n")
 
 		env := []string{
+			"SUPAGENTS_SCOPE=project",
 			"SUPAGENTS_CONFIG=" + cfg,
 			"SUPAGENTS_SOURCE_DIR=" + srcDir,
 		}
-		initRes := runCLI(c, dir, env, "init", "draft", "--project", "-t", "claude", "--dry-run", "--json")
+		initRes := runCLI(c, dir, env, "init", "draft", "-t", "claude", "--dry-run", "--json")
 		if initRes.code != 0 {
 			c.Fatalf("init exit %d: %s", initRes.code, initRes.stderr)
 		}
@@ -79,7 +83,7 @@ func TestClaimCLIJSONAndEnvOverrides(t *testing.T) {
 			c.Fatalf("unexpected init envelope: %+v", initPayload)
 		}
 
-		badRes := runCLI(c, dir, env, "build", "--project", "--json", "--unknown-flag")
+		badRes := runCLI(c, dir, env, "build", "--json", "--unknown-flag")
 		if badRes.code != 2 || badRes.stdout != "" {
 			c.Fatalf("bad --json got code=%d stdout=%q stderr=%q", badRes.code, badRes.stdout, badRes.stderr)
 		}
@@ -91,7 +95,7 @@ func TestClaimCLIJSONAndEnvOverrides(t *testing.T) {
 			c.Fatalf("unexpected error envelope: %+v", errEnv)
 		}
 
-		emptyColorRes := runCLI(c, dir, env, "list", "--project", "--json", "--color=")
+		emptyColorRes := runCLI(c, dir, env, "list", "--json", "--color=")
 		if emptyColorRes.code != 2 || emptyColorRes.stdout != "" {
 			c.Fatalf("empty --color= with --json got code=%d stdout=%q stderr=%q", emptyColorRes.code, emptyColorRes.stdout, emptyColorRes.stderr)
 		}
@@ -103,7 +107,7 @@ func TestClaimCLIJSONAndEnvOverrides(t *testing.T) {
 			c.Fatalf("unexpected empty --color= error envelope: %+v", colorErrEnv)
 		}
 
-		res := runCLI(c, dir, env, "build", "--project", "--strict", "--json")
+		res := runCLI(c, dir, env, "build", "--strict", "--json")
 		if res.code != 0 {
 			c.Fatalf("build exit %d: %s", res.code, res.stderr)
 		}
@@ -129,7 +133,7 @@ func TestClaimCLIJSONAndEnvOverrides(t *testing.T) {
 			c.Fatalf("build --json must omit orphan_scan_skipped: %+v", payload)
 		}
 
-		listRes := runCLI(c, dir, env, "list", "--project", "--json")
+		listRes := runCLI(c, dir, env, "list", "--json")
 		if listRes.code != 0 {
 			c.Fatalf("list exit %d: %s", listRes.code, listRes.stderr)
 		}
@@ -140,19 +144,22 @@ func TestClaimCLIJSONAndEnvOverrides(t *testing.T) {
 		if ok, _ := listEnv["ok"].(bool); !ok || listEnv["command"] != "list" || listEnv["scope"] != "project" {
 			c.Fatalf("list unexpected JSON envelope: %+v", listEnv)
 		}
-		items, _ := listEnv["items"].([]any)
-		if len(items) != 1 {
-			c.Fatalf("list items = %+v, want 1", items)
+		mappings, _ := listEnv["mappings"].([]any)
+		if len(mappings) != 1 {
+			c.Fatalf("list mappings = %+v, want 1", mappings)
 		}
-		item, _ := items[0].(map[string]any)
-		if item["source"] != srcFile {
-			c.Fatalf("list items[0].source = %v, want %q", item["source"], srcFile)
+		mapping, _ := mappings[0].(map[string]any)
+		if mapping["source"] != srcFile {
+			c.Fatalf("list mappings[0].source = %v, want %q", mapping["source"], srcFile)
 		}
 		if warns, ok := listEnv["warnings"].([]any); !ok || len(warns) != 0 {
 			c.Fatalf("list warnings = %#v, want empty array", listEnv["warnings"])
 		}
+		if errs, ok := listEnv["errors"].([]any); !ok || len(errs) != 0 {
+			c.Fatalf("list errors = %#v, want empty array", listEnv["errors"])
+		}
 
-		checkRes := runCLI(c, dir, env, "check", "--project", "--strict", "--json")
+		checkRes := runCLI(c, dir, env, "check", "--strict", "--json")
 		if checkRes.code != 0 {
 			c.Fatalf("check exit %d: %s", checkRes.code, checkRes.stderr)
 		}
@@ -175,7 +182,7 @@ func TestClaimCLIJSONAndEnvOverrides(t *testing.T) {
 			}
 		}
 
-		cleanRes := runCLI(c, dir, env, "clean", "--project", "--dry-run", "--json")
+		cleanRes := runCLI(c, dir, env, "clean", "--dry-run", "--json")
 		if cleanRes.code != 0 {
 			c.Fatalf("clean exit %d: %s", cleanRes.code, cleanRes.stderr)
 		}
@@ -191,7 +198,7 @@ func TestClaimCLIJSONAndEnvOverrides(t *testing.T) {
 		}
 
 		writeClaimFile(c, srcFile, "---\nname: agent\nCLAUDE: {}\nCLAUD: {}\n---\nBody.\n")
-		warnListRes := runCLI(c, dir, env, "list", "--project", "--json")
+		warnListRes := runCLI(c, dir, env, "list", "--json")
 		if warnListRes.code != 0 {
 			c.Fatalf("list with warning exit %d: %s", warnListRes.code, warnListRes.stderr)
 		}

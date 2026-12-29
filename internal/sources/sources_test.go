@@ -5,11 +5,13 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
-	"github.com/fmind/supagents/v5/internal/fsutil"
-	"github.com/fmind/supagents/v5/internal/sources"
+	"github.com/fmind/supagents/v6/internal/frontmatter"
+	"github.com/fmind/supagents/v6/internal/fsutil"
+	"github.com/fmind/supagents/v6/internal/sources"
 )
 
 func writeFile(t *testing.T, dir, name, content string) string {
@@ -36,9 +38,9 @@ func TestCollectDiamondAndSlotPreservation(t *testing.T) {
 	writeFile(t, dir, "_b.md", "---\nextends: _common\nCLAUDE:\n  maxTurns: 25\n---\n## B\n")
 	writeFile(t, dir, "leaf.md", "---\nextends: [_a, _b]\nname: leaf\n---\nMain.\n")
 
-	list, partials, errs := sources.Collect(dir, dir, true, testTargets, true)
-	if len(errs) > 0 {
-		t.Fatalf("unexpected errors: %+v", errs)
+	list, partials, errs, collectErr := sources.Collect(t.Context(), dir, dir, true, testTargets, true)
+	if collectErr != nil || len(errs) > 0 {
+		t.Fatalf("unexpected errors: err=%v errs=%+v", collectErr, errs)
 	}
 	if len(partials) != 3 || len(list) != 1 {
 		t.Fatalf("got %d partials, %d sources", len(partials), len(list))
@@ -66,9 +68,9 @@ func TestCollectCyclesAndSymlinkPartialRejected(t *testing.T) {
 	writeFile(t, dir, "_b.md", "---\nextends: _a\n---\n")
 	writeFile(t, dir, "leaf.md", "---\nextends: _a\n---\nBody.\n")
 
-	_, _, errs := sources.Collect(dir, dir, true, testTargets, true)
-	if len(errs) != 1 || !strings.Contains(errs[0].Message, "cyclic partial inheritance") {
-		t.Fatalf("expected single cycle error, got %+v", errs)
+	_, _, errs, collectErr := sources.Collect(t.Context(), dir, dir, true, testTargets, true)
+	if collectErr != nil || len(errs) != 1 || !strings.Contains(errs[0].Message, "cyclic partial inheritance") {
+		t.Fatalf("expected single cycle error, got err=%v errs=%+v", collectErr, errs)
 	}
 
 	dir2 := t.TempDir()
@@ -79,9 +81,9 @@ func TestCollectCyclesAndSymlinkPartialRejected(t *testing.T) {
 		}
 		t.Fatal(err)
 	}
-	_, _, errs2 := sources.Collect(dir2, dir2, true, testTargets, true)
-	if len(errs2) == 0 || !strings.Contains(errs2[0].Message, "symlinked partial") {
-		t.Fatalf("expected symlinked partial error, got %+v", errs2)
+	_, _, errs2, collectErr2 := sources.Collect(t.Context(), dir2, dir2, true, testTargets, true)
+	if collectErr2 != nil || len(errs2) == 0 || !strings.Contains(errs2[0].Message, "symlinked partial") {
+		t.Fatalf("expected symlinked partial error, got err=%v errs=%+v", collectErr2, errs2)
 	}
 }
 
@@ -92,9 +94,9 @@ func TestCollectPartialFailureReportedOnce(t *testing.T) {
 	writeFile(t, dir, "one.md", "---\nextends: _bad\n---\nOne.\n")
 	writeFile(t, dir, "two.md", "---\nextends: _bad\n---\nTwo.\n")
 
-	_, _, errs := sources.Collect(dir, dir, true, testTargets, true)
-	if len(errs) != 1 {
-		t.Fatalf("expected single attributed partial error, got %+v", errs)
+	_, _, errs, collectErr := sources.Collect(t.Context(), dir, dir, true, testTargets, true)
+	if collectErr != nil || len(errs) != 1 {
+		t.Fatalf("expected single attributed partial error, got err=%v errs=%+v", collectErr, errs)
 	}
 	if !strings.HasSuffix(errs[0].Path, "_bad.md") {
 		t.Fatalf("expected error attributed to _bad.md, got %+v", errs[0])
@@ -108,9 +110,9 @@ func TestCollectSlotAmplificationRejected(t *testing.T) {
 	writeFile(t, dir, "_b.md", "---\nCLAUDE: {}\n---\n{{BODY}}\n{{BODY}}\n")
 	writeFile(t, dir, "leaf.md", "---\nextends: [_a, _b]\n---\nBody.\n")
 
-	_, _, errs := sources.Collect(dir, dir, true, testTargets, true)
-	if len(errs) == 0 || !strings.Contains(errs[0].Message, "at most one {{BODY}}") {
-		t.Fatalf("expected single {{BODY}} error, got %+v", errs)
+	_, _, errs, collectErr := sources.Collect(t.Context(), dir, dir, true, testTargets, true)
+	if collectErr != nil || len(errs) == 0 || !strings.Contains(errs[0].Message, "at most one {{BODY}}") {
+		t.Fatalf("expected single {{BODY}} error, got err=%v errs=%+v", collectErr, errs)
 	}
 
 	// Each partial has <= 1 {{BODY}} slot individually, but merging amplifies into two slots.
@@ -119,9 +121,9 @@ func TestCollectSlotAmplificationRejected(t *testing.T) {
 	writeFile(t, dirMerged, "_b.md", "---\nextends: _a\nCLAUDE: {}\n---\nDY}}\n{{BO\n")
 	writeFile(t, dirMerged, "leaf.md", "---\nextends: _b\n---\nBody.\n")
 
-	_, _, mergedErrs := sources.Collect(dirMerged, dirMerged, true, testTargets, true)
-	if len(mergedErrs) == 0 || !strings.Contains(mergedErrs[0].Message, "merged partial body") {
-		t.Fatalf("expected merged partial body slot amplification error, got %+v", mergedErrs)
+	_, _, mergedErrs, mergedCollectErr := sources.Collect(t.Context(), dirMerged, dirMerged, true, testTargets, true)
+	if mergedCollectErr != nil || len(mergedErrs) == 0 || !strings.Contains(mergedErrs[0].Message, "merged partial body") {
+		t.Fatalf("expected merged partial body slot amplification error, got err=%v errs=%+v", mergedCollectErr, mergedErrs)
 	}
 }
 
@@ -129,9 +131,9 @@ func TestCollectDuplicateTargetKeyRejected(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	writeFile(t, dir, "dup.md", "---\nname: dup\nCLAUDE:\n  model: x\nCLAUDE: false\n---\nBody.\n")
-	_, _, errs := sources.Collect(dir, dir, true, testTargets, true)
-	if len(errs) == 0 || !strings.Contains(errs[0].Message, "duplicate") {
-		t.Fatalf("expected duplicate key error, got %+v", errs)
+	_, _, errs, collectErr := sources.Collect(t.Context(), dir, dir, true, testTargets, true)
+	if collectErr != nil || len(errs) == 0 || !strings.Contains(errs[0].Message, "duplicate") {
+		t.Fatalf("expected duplicate key error, got err=%v errs=%+v", collectErr, errs)
 	}
 }
 
@@ -151,9 +153,9 @@ func TestCollectSymlinkedWorkspacePartials(t *testing.T) {
 		t.Fatal(err)
 	}
 	linkSrc := filepath.Join(linkRoot, ".agents", "supagents")
-	list, partials, errs := sources.Collect(linkRoot, linkSrc, false, testTargets, true)
-	if len(errs) > 0 {
-		t.Fatalf("unexpected errors under symlinked workspace: %+v", errs)
+	list, partials, errs, collectErr := sources.Collect(t.Context(), linkRoot, linkSrc, false, testTargets, true)
+	if collectErr != nil || len(errs) > 0 {
+		t.Fatalf("unexpected errors under symlinked workspace: err=%v errs=%+v", collectErr, errs)
 	}
 	if len(partials) != 1 || len(list) != 1 {
 		t.Fatalf("got %d partials, %d sources", len(partials), len(list))
@@ -168,9 +170,9 @@ func TestCollectNonMappingTargetUsesYAMLTypeNames(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, "bad.md", "---\nname: bad\nAGY: [a]\nCLAUDE: text\nCODEX: 42\nOPENCODE: true\n---\nBody.\n")
 
-	list, _, errs := sources.Collect(dir, dir, true, testTargets, true)
-	if len(errs) > 0 || len(list) != 1 {
-		t.Fatalf("Collect got (list=%d, errs=%+v)", len(list), errs)
+	list, _, errs, collectErr := sources.Collect(t.Context(), dir, dir, true, testTargets, true)
+	if collectErr != nil || len(errs) > 0 || len(list) != 1 {
+		t.Fatalf("Collect got (list=%d, err=%v, errs=%+v)", len(list), collectErr, errs)
 	}
 	joined := strings.Join(list[0].Warnings, "\n")
 	for _, want := range []string{"(got sequence)", "(got string)", "(got int)", "(got bool)"} {
@@ -192,9 +194,9 @@ func TestCollectNonRegularPartialDiagnostic(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeFile(t, dir, "leaf.md", "---\nextends: _dir\nCLAUDE: {}\n---\nBody.\n")
-	_, _, errs := sources.Collect(dir, dir, true, testTargets, true)
-	if len(errs) == 0 || !strings.Contains(errs[0].Message, "partial is not a regular file") {
-		t.Fatalf("expected non-regular partial diagnostic, got %+v", errs)
+	_, _, errs, collectErr := sources.Collect(t.Context(), dir, dir, true, testTargets, true)
+	if collectErr != nil || len(errs) == 0 || !strings.Contains(errs[0].Message, "partial is not a regular file") {
+		t.Fatalf("expected non-regular partial diagnostic, got err=%v errs=%+v", collectErr, errs)
 	}
 }
 
@@ -207,10 +209,69 @@ func TestCollectRejectsUNCOutputDirective(t *testing.T) {
 	} {
 		dir := t.TempDir()
 		writeFile(t, dir, "agent.md", "---\nname: agent\nCLAUDE:\n  OUTPUT: "+raw+"\n---\nBody.\n")
-		list, _, errs := sources.Collect(dir, dir, true, testTargets, true)
-		if len(errs) > 0 || len(list) != 1 || len(list[0].Errors) == 0 || !strings.Contains(list[0].Errors[0], "UNC") {
-			t.Fatalf("OUTPUT %q should fail with UNC error, got list=%+v errs=%+v", raw, list, errs)
+		list, _, errs, collectErr := sources.Collect(t.Context(), dir, dir, true, testTargets, true)
+		if collectErr != nil || len(errs) > 0 || len(list) != 1 || len(list[0].Errors) == 0 || !strings.Contains(list[0].Errors[0], "UNC") {
+			t.Fatalf("OUTPUT %q should fail with UNC error, got list=%+v errs=%+v err=%v", raw, list, errs, collectErr)
 		}
+	}
+}
+
+func TestParseExtendsAndInheritedPartialError(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		raw  string
+		want []string
+		err  bool
+	}{
+		{"single stem", "extends: _base", []string{"_base.md"}, false},
+		{"single with ext", "extends: _base.md", []string{"_base.md"}, false},
+		{"list", "extends: [_a, _b.md]", []string{"_a.md", "_b.md"}, false},
+		{"non underscore", "extends: base", nil, true},
+		{"traversal", "extends: ../_secret", nil, true},
+		{"empty list", "extends: []", nil, true},
+		{"int", "extends: 123", nil, true},
+		{"padded", "extends: ' _base '", nil, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m, err := frontmatter.ParseMapping(tc.raw)
+			if err != nil {
+				t.Fatalf("ParseMapping(%q): %v", tc.raw, err)
+			}
+			got, err := sources.ParseExtends(frontmatter.MapGet(m, "extends"))
+			if (err != nil) != tc.err {
+				t.Fatalf("ParseExtends err = %v, wantErr=%v", err, tc.err)
+			}
+			if !slices.Equal(tc.want, got) {
+				t.Fatalf("ParseExtends = %v, want %v", got, tc.want)
+			}
+		})
+	}
+	if _, err := sources.ParseExtends(nil); err == nil {
+		t.Fatal("ParseExtends(nil) should fail")
+	}
+	mapExt, err := frontmatter.ParseMapping("extends:\n  a: 1\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sources.ParseExtends(frontmatter.MapGet(mapExt, "extends")); err == nil {
+		t.Fatal("ParseExtends(mapping) should fail")
+	}
+	badList, err := frontmatter.ParseMapping("extends: [_ok, 123]\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sources.ParseExtends(frontmatter.MapGet(badList, "extends")); err == nil {
+		t.Fatal("ParseExtends(non-string item) should fail")
+	}
+	var inherited error = &sources.InheritedPartialError{Message: "bad partial"}
+	if inherited.Error() != "bad partial" {
+		t.Fatalf("InheritedPartialError.Error() = %q", inherited.Error())
+	}
+	if pe, ok := errors.AsType[*frontmatter.ParseError](inherited); !ok || pe.Message != "bad partial" {
+		t.Fatalf("InheritedPartialError.Unwrap() did not match *ParseError: %v", pe)
 	}
 }
 
@@ -225,9 +286,9 @@ func TestPathErrorAndExplicitSourceDirDiagnostics(t *testing.T) {
 
 	dir := t.TempDir()
 	fileSrc := writeFile(t, dir, "plain.md", "not a dir\n")
-	_, _, fileErrs := sources.Collect(dir, fileSrc, true, testTargets, true)
-	if len(fileErrs) != 1 || !errors.Is(fileErrs[0], fsutil.ErrNonRegular) || !strings.Contains(fileErrs[0].Message, "not a directory") {
-		t.Fatalf("explicit regular file source-dir got %+v, want ErrNonRegular 'not a directory'", fileErrs)
+	fileList, _, filePathErrs, fileErr := sources.Collect(t.Context(), dir, fileSrc, true, testTargets, true)
+	if len(fileList) != 0 || len(filePathErrs) != 0 || !errors.Is(fileErr, fsutil.ErrNonRegular) || !strings.Contains(fileErr.Error(), "not a directory") {
+		t.Fatalf("explicit regular file source-dir got (%d, %+v, %v), want ErrNonRegular 'not a directory'", len(fileList), filePathErrs, fileErr)
 	}
 
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
@@ -239,9 +300,9 @@ func TestPathErrorAndExplicitSourceDirDiagnostics(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(unreadablePartial, 0o600) })
-	_, _, pErrs := sources.Collect(pDir, pDir, true, testTargets, true)
-	if len(pErrs) != 1 || !errors.Is(pErrs[0], os.ErrPermission) {
-		t.Fatalf("unreadable partial got %+v, want os.ErrPermission", pErrs)
+	_, _, pErrs, pCollectErr := sources.Collect(t.Context(), pDir, pDir, true, testTargets, true)
+	if pCollectErr != nil || len(pErrs) != 1 || !errors.Is(pErrs[0], os.ErrPermission) {
+		t.Fatalf("unreadable partial got err=%v errs=%+v, want os.ErrPermission", pCollectErr, pErrs)
 	}
 
 	lockedParent := filepath.Join(t.TempDir(), "locked")
@@ -256,8 +317,8 @@ func TestPathErrorAndExplicitSourceDirDiagnostics(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(lockedParent, 0o700) })
-	_, _, sErrs := sources.Collect(lockedParent, nested, true, testTargets, true)
-	if len(sErrs) != 1 || !errors.Is(sErrs[0], os.ErrPermission) || strings.Contains(sErrs[0].Message, "does not exist") {
-		t.Fatalf("unreadable explicit source-dir parent got %+v, want os.ErrPermission without 'does not exist'", sErrs)
+	sList, _, sPathErrs, sErr := sources.Collect(t.Context(), lockedParent, nested, true, testTargets, true)
+	if len(sList) != 0 || len(sPathErrs) != 0 || !errors.Is(sErr, os.ErrPermission) || strings.Contains(sErr.Error(), "does not exist") {
+		t.Fatalf("unreadable explicit source-dir parent got (%d, %+v, %v), want os.ErrPermission without 'does not exist'", len(sList), sPathErrs, sErr)
 	}
 }

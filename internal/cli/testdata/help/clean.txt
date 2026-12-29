@@ -1,0 +1,29 @@
+NAME:
+   supagents clean - Remove orphaned outputs (marker-bearing files no longer produced).
+
+USAGE:
+   supagents clean [options]
+
+DESCRIPTION:
+   Mutating unless --dry-run. Env: SUPAGENTS_SCOPE, SUPAGENTS_CONFIG, SUPAGENTS_SOURCE_DIR.
+   --json emits {ok, command, scope, source_dir, dry_run, removed, errors}. Blockers and refusals emit a JSON error envelope on stderr.
+
+   Examples:
+     supagents clean --scope project --dry-run
+     supagents clean --scope project --json
+     supagents clean --scope global --yes
+
+OPTIONS:
+   --scope string, -s string                                  Target scope: project or global (auto-detected when unset). [$SUPAGENTS_SCOPE]
+   --target string, -t string [ --target string, -t string ]  Operate only on the named target(s), repeatable and case-insensitive.
+   --config string, -c string                                 Path to a supagents config file (default: $XDG_CONFIG_HOME/supagents/config.yaml). [$SUPAGENTS_CONFIG]
+   --source-dir string                                        Override the source directory (requires --scope or SUPAGENTS_SCOPE). [$SUPAGENTS_SOURCE_DIR]
+   --quiet, -q                                                Suppress routine status output.
+   --json                                                     Emit one machine-readable JSON object on stdout.
+   --color string                                             Control ANSI color output (auto, always, never).
+   --no-color                                                 Disable ANSI color output.
+   --allow-custom-output                                      Allow OUTPUT directives outside the target output directory (still confined to scope and suffix).
+   --dry-run, -n                                              Preview actions without removing files.
+   --yes, -y                                                  Skip interactive confirmation when removing auto-detected global orphans.
+   --no-input                                                 Never prompt for confirmation on stdin.
+   --help, -h                                                 show help

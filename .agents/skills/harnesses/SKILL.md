@@ -15,14 +15,13 @@ Maintain target definitions, scaffolds, examples, and isolated discovery probes 
 
 ### 2. Update targets in lockstep
 
-- Update `bundledTargets` in [config.go](../../../config.go) with global path, project path, suffix, format, body key, `requiredFields`, and an `initDefaults` closure when a harness needs non-empty boilerplate (otherwise `init` emits `{}`).
+- Update `Bundled` in [targets.go](../../../internal/targets/targets.go) with global path, project path, suffix, format, body key, `RequiredFields`, `InitDefaults`, `Executable`, and `Discovery` command list.
 - Update [examples/reviewer.md](../../../examples/reviewer.md) with valid current native metadata for every bundled target.
-- Update the CLI executable and discovery command list in [probe.go](../../../internal/checkhosts/probe.go).
 - Update [.gitignore](../../../.gitignore) and `keywords` in [plugin.json](../../../plugin.json).
 
 ### 3. Verify tests, hosts, and docs
 
-- Update unit tests, claim assertions, [README.md](../../../README.md), [AGENTS.md](../../../AGENTS.md), and [SKILL.md](../../../skills/supagent/SKILL.md).
+- Update unit tests, claim assertions, [README.md](../../../README.md), [AGENTS.md](../../../AGENTS.md), and [SKILL.md](../../../skills/supagents/SKILL.md).
 - Run host probes, regenerate committed living specs, and run the full repository gate.
 
 ```bash

@@ -1,0 +1,34 @@
+NAME:
+   supagents - Maintain shared subagent instructions across AI coding tools.
+
+USAGE:
+   supagents [global options] [command [command options]]
+
+DESCRIPTION:
+   Examples:
+     supagents init reviewer --scope project --target claude --target codex
+     supagents build --scope project --diff
+     supagents build --scope project --strict
+     supagents check --scope project --strict --json
+     supagents clean --scope project --dry-run
+
+   Exit codes:
+     0    Success
+     1    Operational error (drift, source/config/I/O error, strict warning, or refused write)
+     2    CLI usage error (invalid flags, unknown --target, or missing subcommand)
+     130  Interrupted (SIGINT)
+     143  Terminated (SIGTERM)
+
+COMMANDS:
+   build    Compile sources to target outputs.
+   check    Check missing, modified, and obsolete outputs without writing (read-only).
+   clean    Remove orphaned outputs (marker-bearing files no longer produced).
+   init     Scaffold a new source file with target boilerplate.
+   list     List defined sources and the outputs each would produce (read-only).
+   help, h  Shows a list of commands or help for one command
+
+GLOBAL OPTIONS:
+   --version       Show version and exit.
+   --color string  Control ANSI color output (auto, always, never). (default: "auto")
+   --no-color      Disable ANSI color output.
+   --help, -h      show help

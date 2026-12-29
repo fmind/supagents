@@ -10,7 +10,7 @@ Generated living specs under `claims/` are committed contracts verified by `mise
 - **Pass-through compiler**: Merge frontmatter and preserve bodies without model aliases or permission translators.
 - **Fail closed within scope**: Enforce validation, ownership markers, scope confinement, and safe writes per [claims/CONTEXT.md](claims/CONTEXT.md).
 - **Preserve living specs**: Edit tests or [claims/CONTEXT.md](claims/CONTEXT.md), never generated files under `claims/`.
-- **Keep user skill self-contained**: Keep `skills/supagent/SKILL.md` concise and free of `../` links outside its folder.
+- **Keep user skill self-contained**: Keep `skills/supagents/SKILL.md` concise and free of `../` links outside its folder.
 
 ## Commands
 

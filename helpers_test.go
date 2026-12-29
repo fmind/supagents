@@ -60,6 +60,7 @@ func TestMain(m *testing.M) {
 	}
 	_ = os.Setenv("XDG_CONFIG_HOME", xdg)
 	_ = os.Unsetenv("SUPAGENTS_CONFIG")
+	_ = os.Unsetenv("SUPAGENTS_SCOPE")
 	_ = os.Unsetenv("SUPAGENTS_SOURCE_DIR")
 	defer func() {
 		_ = os.RemoveAll(xdg)

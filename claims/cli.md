@@ -17,12 +17,12 @@ Help, version, exit codes, JSON envelopes, environment overrides, and color cont
 
 ## CLI-EXIT: CLI honors side-effect-free help, version, and POSIX exit codes
 
-Bare invocations and invalid flags exit 2; --help and --version exit 0 without touching disk.
+Bare invocations, invalid flags, and --source-dir without --scope exit 2; --help and --version exit 0 without touching disk.
 
 Status: [implemented] | Source: [`claim_cli_test.go`](../claim_cli_test.go) | Tags: `cli` `exit-codes`
 
 ## CLI-JSON: Commands emit schema-stable JSON envelopes and honor SUPAGENTS_* env vars
 
-Supports --json output across commands and picks up SUPAGENTS_CONFIG and SUPAGENTS_SOURCE_DIR.
+Supports unified --json output across commands and picks up SUPAGENTS_SCOPE, SUPAGENTS_CONFIG, and SUPAGENTS_SOURCE_DIR.
 
 Status: [implemented] | Source: [`claim_cli_test.go`](../claim_cli_test.go) | Tags: `cli` `env` `json`

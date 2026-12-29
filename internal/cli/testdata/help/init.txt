@@ -1,0 +1,27 @@
+NAME:
+   supagents init - Scaffold a new source file with target boilerplate.
+
+USAGE:
+   supagents init [options] NAME
+
+DESCRIPTION:
+   Mutating unless --dry-run. Env: SUPAGENTS_SCOPE, SUPAGENTS_CONFIG, SUPAGENTS_SOURCE_DIR.
+   --json emits {ok, command, scope, source_dir, dry_run, path, targets}. Failures emit a JSON error envelope on stderr.
+
+   Examples:
+     supagents init reviewer --scope project --target claude --target codex
+     supagents init reviewer --scope project --dry-run --json
+     supagents init reviewer --scope global --force
+
+OPTIONS:
+   --scope string, -s string                                  Target scope: project or global (auto-detected when unset). [$SUPAGENTS_SCOPE]
+   --target string, -t string [ --target string, -t string ]  Operate only on the named target(s), repeatable and case-insensitive.
+   --config string, -c string                                 Path to a supagents config file (default: $XDG_CONFIG_HOME/supagents/config.yaml). [$SUPAGENTS_CONFIG]
+   --source-dir string                                        Override the source directory (requires --scope or SUPAGENTS_SCOPE). [$SUPAGENTS_SOURCE_DIR]
+   --quiet, -q                                                Suppress routine status output.
+   --json                                                     Emit one machine-readable JSON object on stdout.
+   --color string                                             Control ANSI color output (auto, always, never).
+   --no-color                                                 Disable ANSI color output.
+   --force, -f                                                Overwrite the file if it already exists.
+   --dry-run, -n                                              Preview actions without writing files.
+   --help, -h                                                 show help

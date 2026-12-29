@@ -4,7 +4,7 @@
 
 # Supagents
 
-[![CI](https://github.com/fmind/supagents/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/fmind/supagents/actions/workflows/ci.yml) [![Go Reference](https://pkg.go.dev/badge/github.com/fmind/supagents/v5.svg)](https://pkg.go.dev/github.com/fmind/supagents/v5) [![Release](https://img.shields.io/github/v/release/fmind/supagents)](https://github.com/fmind/supagents/releases/latest) [![Go Version](https://img.shields.io/github/go-mod/go-version/fmind/supagents)](go.mod) [![License: MIT](https://img.shields.io/badge/license-MIT-174EA6)](LICENSE)
+[![CI](https://github.com/fmind/supagents/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/fmind/supagents/actions/workflows/ci.yml) [![Go Reference](https://pkg.go.dev/badge/github.com/fmind/supagents/v6.svg)](https://pkg.go.dev/github.com/fmind/supagents/v6) [![Release](https://img.shields.io/github/v/release/fmind/supagents)](https://github.com/fmind/supagents/releases/latest) [![Go Version](https://img.shields.io/github/go-mod/go-version/fmind/supagents)](go.mod) [![License: MIT](https://img.shields.io/badge/license-MIT-174EA6)](LICENSE)
 
 Maintain shared subagent instructions across **13 AI coding tools** from one canonical Git source.
 
@@ -57,10 +57,10 @@ Or install via `mise`, Go, Linux packages (`.deb`, `.rpm`, `.apk`, `.pkg.tar.zst
 
 ```bash
 mise use -g github:fmind/supagents
-go install github.com/fmind/supagents/v5/cmd/supagents@latest
+go install github.com/fmind/supagents/v6/cmd/supagents@latest
 ```
 
-You can also embed the compiler as a Go library via `github.com/fmind/supagents/v5` ([Go Reference](https://pkg.go.dev/github.com/fmind/supagents/v5)).
+You can also embed the compiler as a Go library via `github.com/fmind/supagents/v6` ([Go Reference](https://pkg.go.dev/github.com/fmind/supagents/v6)).
 
 ## Usage
 
@@ -69,10 +69,10 @@ You can also embed the compiler as a Go library via `github.com/fmind/supagents/
 ### Quick start
 
 ```bash
-supagents init reviewer --project --target claude --target codex
-supagents build --project --diff
-supagents build --project --strict
-supagents check --project --strict
+supagents init reviewer --scope project --target claude --target codex
+supagents build --scope project --diff
+supagents build --scope project --strict
+supagents check --scope project --strict
 ```
 
 Save a source role as `.agents/supagents/reviewer.md`:
@@ -108,7 +108,7 @@ Only declared target blocks produce outputs. `OUTPUT` overrides a path within sc
 | `clean`            | Remove obsolete files bearing ownership markers               | `-n`/`--dry-run`, `-y`/`--yes`, `--no-input`, `--allow-custom-output` |
 | `completion SHELL` | Print completion scripts for `bash`, `zsh`, `fish`, or `pwsh` | `-h`/`--help`                                                         |
 
-In CI, `supagents check --project --strict` exits `1` on drift, missing or obsolete outputs, or warnings without modifying files.
+In CI, `supagents check --scope project --strict` exits `1` on drift, missing or obsolete outputs, or warnings without modifying files.
 
 Run `supagents <command> --help` for full flags and scope options.
 
@@ -148,20 +148,20 @@ CLAUDE:
 Return findings with file:line evidence.
 ```
 
-Override defaults or define custom targets in `$XDG_CONFIG_HOME/supagents/config.yaml` (defaulting to `~/.config/supagents/config.yaml`).
+Override defaults or define custom targets (including project-only targets and `required_fields`) in `$XDG_CONFIG_HOME/supagents/config.yaml` (defaulting to `~/.config/supagents/config.yaml`).
 
-For chezmoi repositories, pass `--source-dir` and `--config` (or `SUPAGENTS_SOURCE_DIR` and `SUPAGENTS_CONFIG`):
+For chezmoi repositories, pass `--scope`, `--source-dir`, and `--config` (or `SUPAGENTS_SCOPE`, `SUPAGENTS_SOURCE_DIR`, and `SUPAGENTS_CONFIG`):
 
 ```bash
-supagents build --project --source-dir dot_agents/supagents --config supagents.yaml
+supagents build --scope project --source-dir dot_agents/supagents --config supagents.yaml
 ```
 
 ### Plugin and hooks
 
-Install the standalone [/supagent skill](skills/supagent/SKILL.md) or [Agent Plugins 1.0](https://agent-plugins.org/) manifest ([plugin.json](plugin.json)):
+Install the standalone [/supagents skill](skills/supagents/SKILL.md) or [Agent Plugins 1.0](https://agent-plugins.org/) manifest ([plugin.json](plugin.json)):
 
 ```bash
-skills add fmind/supagents -s supagent
+skills add fmind/supagents -s supagents
 copilot plugin install fmind/supagents
 ```
 

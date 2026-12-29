@@ -34,7 +34,7 @@ func TestClaimPartialDiamondAndOptOut(t *testing.T) {
 		writeClaimFile(c, filepath.Join(srcDir, "leaf.md"),
 			"---\nextends: [_a, _b]\nname: leaf\ndescription: Leaf agent\n---\nMain instructions.\n")
 
-		res := runCLI(c, dir, nil, "build", "--project", "--strict")
+		res := runCLI(c, dir, nil, "build", "--scope", "project", "--strict")
 		if res.code != 0 {
 			c.Fatalf("build exit %d: %s", res.code, res.stderr)
 		}
@@ -70,7 +70,7 @@ func TestClaimPartialCycleAndSymlinkFailClosed(t *testing.T) {
 			writeClaimFile(c, filepath.Join(srcDir, "_b.md"), "---\nextends: _a\n---\n")
 			writeClaimFile(c, filepath.Join(srcDir, "leaf.md"), "---\nextends: _a\nCLAUDE: {}\n---\nBody.\n")
 
-			res := runCLI(c, dir, nil, "build", "--project", "--strict")
+			res := runCLI(c, dir, nil, "build", "--scope", "project", "--strict")
 			if res.code != 1 || !strings.Contains(res.stderr, "cyclic partial inheritance") {
 				c.Fatalf("cycle got exit %d err=%q", res.code, res.stderr)
 			}
@@ -87,7 +87,7 @@ func TestClaimPartialCycleAndSymlinkFailClosed(t *testing.T) {
 			writeClaimFile(c, filepath.Join(srcDir, "leaf.md"), "---\nextends: _link\n---\nBody.\n")
 			symlinkOrSkip(c, target, filepath.Join(srcDir, "_link.md"))
 
-			res := runCLI(c, dir, nil, "build", "--project", "--strict")
+			res := runCLI(c, dir, nil, "build", "--scope", "project", "--strict")
 			if res.code != 1 || !strings.Contains(res.stderr, "symlinked partial") {
 				c.Fatalf("symlink got exit %d err=%q", res.code, res.stderr)
 			}

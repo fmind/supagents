@@ -11,8 +11,8 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 
-	supagents "github.com/fmind/supagents/v5"
-	"github.com/fmind/supagents/v5/internal/frontmatter"
+	supagents "github.com/fmind/supagents/v6"
+	"github.com/fmind/supagents/v6/internal/frontmatter"
 )
 
 func parseSkillFrontmatter(t *testing.T, path string) (map[string]any, string) {
@@ -77,20 +77,20 @@ func TestUserSkillContract(t *testing.T) {
 			names = append(names, e.Name())
 		}
 	}
-	if !slices.Equal(names, []string{"supagent"}) {
-		t.Fatalf("skills dirs = %v, want [supagent]", names)
+	if !slices.Equal(names, []string{"supagents"}) {
+		t.Fatalf("skills dirs = %v, want [supagents]", names)
 	}
-	skillPath := filepath.Join("skills", "supagent", "SKILL.md")
+	skillPath := filepath.Join("skills", "supagents", "SKILL.md")
 	raw, err := os.ReadFile(skillPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if lines := strings.Count(string(raw), "\n"); lines > 110 {
-		t.Errorf("skills/supagent/SKILL.md has %d lines (> 110)", lines)
+		t.Errorf("skills/supagents/SKILL.md has %d lines (> 110)", lines)
 	}
-	body := assertSkillContract(t, skillPath, "supagent")
+	body := assertSkillContract(t, skillPath, "supagents")
 	if regexp.MustCompile(`\]\([^)]*\.\./`).MatchString(body) {
-		t.Error("skills/supagent/SKILL.md must not contain ../ links")
+		t.Error("skills/supagents/SKILL.md must not contain ../ links")
 	}
 }
 
@@ -162,14 +162,18 @@ func TestPluginManifests(t *testing.T) {
 func TestDocumentedReviewerCompilesForAllTargets(t *testing.T) {
 	t.Parallel()
 	cwd := t.TempDir()
-	res, err := supagents.Build(supagents.BuildOptions{
+	examplesDir, err := filepath.Abs("examples")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := supagents.Build(t.Context(), supagents.BuildOptions{
 		Scope:     supagents.ScopeProject,
 		Config:    supagents.DefaultConfig(),
 		CWD:       cwd,
-		SourceDir: "examples",
+		SourceDir: examplesDir,
 		Strict:    true,
 	})
-	if err != nil || len(res.FatalErrors) > 0 || res.ErrorCount() > 0 || res.WarningCount() > 0 {
+	if err != nil || !res.OK(true) {
 		t.Fatalf("examples/reviewer.md failed to compile cleanly: err=%v res=%+v", err, res)
 	}
 	if len(res.Plans) != 13 {
@@ -211,13 +215,13 @@ func TestDocumentedReviewerCompilesForAllTargets(t *testing.T) {
 			}
 		}
 	}
-	checked, err := supagents.Check(supagents.Options{
+	checked, err := supagents.Check(t.Context(), supagents.Options{
 		Scope:     supagents.ScopeProject,
 		Config:    supagents.DefaultConfig(),
 		CWD:       cwd,
-		SourceDir: "examples",
+		SourceDir: examplesDir,
 	})
-	if err != nil || len(checked.Changed) != 0 || len(checked.Obsolete) != 0 {
+	if err != nil || !checked.OK(true) {
 		t.Fatalf("expected idempotent check, err=%v got %+v", err, checked)
 	}
 }

@@ -1,14 +1,12 @@
 package frontmatter_test
 
 import (
-	"errors"
 	"strings"
 	"testing"
 
-	"github.com/google/go-cmp/cmp"
 	"go.yaml.in/yaml/v4"
 
-	"github.com/fmind/supagents/v5/internal/frontmatter"
+	"github.com/fmind/supagents/v6/internal/frontmatter"
 )
 
 func TestSplit(t *testing.T) {
@@ -53,41 +51,6 @@ func TestParseMappingRejectsAliasesAndDepth(t *testing.T) {
 	empty, err := frontmatter.ParseMapping("   \n")
 	if err != nil || len(empty.Content) != 0 {
 		t.Fatalf("expected empty mapping, got (%v, %v)", empty, err)
-	}
-}
-
-func TestParseExtends(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name string
-		raw  string
-		want []string
-		err  bool
-	}{
-		{"single stem", "extends: _base", []string{"_base.md"}, false},
-		{"single with ext", "extends: _base.md", []string{"_base.md"}, false},
-		{"list", "extends: [_a, _b.md]", []string{"_a.md", "_b.md"}, false},
-		{"non underscore", "extends: base", nil, true},
-		{"traversal", "extends: ../_secret", nil, true},
-		{"empty list", "extends: []", nil, true},
-		{"int", "extends: 123", nil, true},
-		{"padded", "extends: ' _base '", nil, true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			m, err := frontmatter.ParseMapping(tc.raw)
-			if err != nil {
-				t.Fatalf("ParseMapping(%q): %v", tc.raw, err)
-			}
-			got, err := frontmatter.ParseExtends(frontmatter.MapGet(m, "extends"))
-			if (err != nil) != tc.err {
-				t.Fatalf("ParseExtends err = %v, wantErr=%v", err, tc.err)
-			}
-			if diff := cmp.Diff(tc.want, got); diff != "" {
-				t.Fatalf("diff (-want +got):\n%s", diff)
-			}
-		})
 	}
 }
 
@@ -214,31 +177,6 @@ func TestMappingHelpersCloneMergeAndComputeBody(t *testing.T) {
 	}
 	if _, err := frontmatter.ParseMapping("a: 1\n---\nb: 2\n"); err == nil || !strings.Contains(err.Error(), "single YAML document") {
 		t.Fatalf("multi-doc ParseMapping = %v", err)
-	}
-	if _, err := frontmatter.ParseExtends(nil); err == nil {
-		t.Fatal("ParseExtends(nil) should fail")
-	}
-	mapExt, err := frontmatter.ParseMapping("extends:\n  a: 1\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := frontmatter.ParseExtends(frontmatter.MapGet(mapExt, "extends")); err == nil {
-		t.Fatal("ParseExtends(mapping) should fail")
-	}
-	badList, err := frontmatter.ParseMapping("extends: [_ok, 123]\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := frontmatter.ParseExtends(frontmatter.MapGet(badList, "extends")); err == nil {
-		t.Fatal("ParseExtends(non-string item) should fail")
-	}
-
-	var inherited error = &frontmatter.InheritedPartialError{Message: "bad partial"}
-	if inherited.Error() != "bad partial" {
-		t.Fatalf("InheritedPartialError.Error() = %q", inherited.Error())
-	}
-	if pe, ok := errors.AsType[*frontmatter.ParseError](inherited); !ok || pe.Message != "bad partial" {
-		t.Fatalf("InheritedPartialError.Unwrap() did not match *ParseError: %v", pe)
 	}
 }
 

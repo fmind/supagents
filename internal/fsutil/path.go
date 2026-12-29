@@ -37,7 +37,7 @@ func JoinRaw(base, rel string) string {
 	return base + string(filepath.Separator) + rel
 }
 
-func expandUserHome(path string, clean bool) (string, error) {
+func expandUserHome(path, homeDir string, clean bool) (string, error) {
 	isHomePrefix := strings.HasPrefix(path, "~/") || (filepath.Separator == '\\' && strings.HasPrefix(path, `~\`))
 	if path != "~" && !isHomePrefix {
 		if strings.HasPrefix(path, "~") {
@@ -45,9 +45,13 @@ func expandUserHome(path string, clean bool) (string, error) {
 		}
 		return path, nil
 	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return "", fmt.Errorf("cannot determine home directory: %w", err)
+	home := homeDir
+	if home == "" {
+		var err error
+		home, err = os.UserHomeDir()
+		if err != nil || home == "" {
+			return "", fmt.Errorf("cannot determine home directory: %w", err)
+		}
 	}
 	if path == "~" {
 		return home, nil
@@ -59,17 +63,31 @@ func expandUserHome(path string, clean bool) (string, error) {
 	return JoinRaw(home, rel), nil
 }
 
+// ExpandHomeRaw expands a leading "~", "~/", or (on Windows) "~\" using homeDir
+// (falling back to os.UserHomeDir when empty) without calling filepath.Clean.
+// Explicit "~otheruser" prefixes are rejected with an error.
+func ExpandHomeRaw(path, homeDir string) (string, error) {
+	return expandUserHome(path, homeDir, false)
+}
+
+// ExpandHome expands a leading "~", "~/", or (on Windows) "~\" using homeDir
+// (falling back to os.UserHomeDir when empty).
+// Explicit "~otheruser" prefixes are rejected with an error.
+func ExpandHome(path, homeDir string) (string, error) {
+	return expandUserHome(path, homeDir, true)
+}
+
 // ExpandUserRaw expands a leading "~", "~/", or (on Windows) "~\" using os.UserHomeDir
 // without calling filepath.Clean, preserving raw ".." segments for symlink inspection.
 // Explicit "~otheruser" prefixes are rejected with an error.
 func ExpandUserRaw(path string) (string, error) {
-	return expandUserHome(path, false)
+	return expandUserHome(path, "", false)
 }
 
 // ExpandUser expands a leading "~", "~/", or (on Windows) "~\" using os.UserHomeDir.
 // Explicit "~otheruser" prefixes are rejected with an error.
 func ExpandUser(path string) (string, error) {
-	return expandUserHome(path, true)
+	return expandUserHome(path, "", true)
 }
 
 // IsReparseOrSymlink reports whether mode represents a symlink or Windows reparse point.

@@ -1,4 +1,4 @@
-module github.com/fmind/supagents/v5/tools/capslock
+module github.com/fmind/supagents/v6/tools/capslock
 
 go 1.27
 

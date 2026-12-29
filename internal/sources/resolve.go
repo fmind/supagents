@@ -1,6 +1,7 @@
 package sources
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -8,8 +9,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/fmind/supagents/v5/internal/frontmatter"
-	"github.com/fmind/supagents/v5/internal/fsutil"
+	"github.com/fmind/supagents/v6/internal/frontmatter"
+	"github.com/fmind/supagents/v6/internal/fsutil"
 )
 
 const (
@@ -111,7 +112,7 @@ func (r *partialResolver) recordCycle(ppath string, stack []string) error {
 	for _, p := range cycle {
 		r.state[p] = stateFailed
 	}
-	return &frontmatter.InheritedPartialError{Message: "inherited partial failed: " + filepath.Base(ppath)}
+	return &InheritedPartialError{Message: "inherited partial failed: " + filepath.Base(ppath)}
 }
 
 func (r *partialResolver) collectParentChain(ppath string, extends, nextStack []string) ([]*Source, error) {
@@ -121,12 +122,12 @@ func (r *partialResolver) collectParentChain(ppath string, extends, nextStack []
 		parent := filepath.Join(r.root, ref)
 		parentChain, err := r.resolvePartial(parent, nextStack)
 		if err != nil {
-			if _, inherited := errors.AsType[*frontmatter.InheritedPartialError](err); inherited {
+			if _, inherited := errors.AsType[*InheritedPartialError](err); inherited {
 				r.state[ppath] = stateFailed
 				return nil, err
 			}
 			r.fail(ppath, err.Error(), err)
-			return nil, &frontmatter.InheritedPartialError{Message: "inherited partial failed: " + filepath.Base(ppath)}
+			return nil, &InheritedPartialError{Message: "inherited partial failed: " + filepath.Base(ppath)}
 		}
 		chain = appendUniqueAncestors(chain, seen, parentChain)
 	}
@@ -138,7 +139,7 @@ func (r *partialResolver) resolvePartial(ppath string, stack []string) ([]*Sourc
 	case stateDone:
 		return r.ancestors[ppath], nil
 	case stateFailed:
-		return nil, &frontmatter.InheritedPartialError{Message: "inherited partial failed: " + filepath.Base(ppath)}
+		return nil, &InheritedPartialError{Message: "inherited partial failed: " + filepath.Base(ppath)}
 	case stateVisiting:
 		return nil, r.recordCycle(ppath, stack)
 	}
@@ -146,7 +147,7 @@ func (r *partialResolver) resolvePartial(ppath string, stack []string) ([]*Sourc
 	if err != nil {
 		if r.partialSet[ppath] {
 			r.fail(ppath, err.Error(), err)
-			return nil, &frontmatter.InheritedPartialError{Message: "inherited partial failed: " + filepath.Base(ppath)}
+			return nil, &InheritedPartialError{Message: "inherited partial failed: " + filepath.Base(ppath)}
 		}
 		return nil, err
 	}
@@ -160,7 +161,7 @@ func (r *partialResolver) resolvePartial(ppath string, stack []string) ([]*Sourc
 	if len(chain) > 1 {
 		if _, err := mergeAncestors(chain, nil, true); err != nil {
 			r.fail(ppath, err.Error(), err)
-			return nil, &frontmatter.InheritedPartialError{Message: "inherited partial failed: " + filepath.Base(ppath)}
+			return nil, &InheritedPartialError{Message: "inherited partial failed: " + filepath.Base(ppath)}
 		}
 	}
 	r.ancestors[ppath] = chain
@@ -168,15 +169,19 @@ func (r *partialResolver) resolvePartial(ppath string, stack []string) ([]*Sourc
 	return chain, nil
 }
 
-func (r *partialResolver) validateAll(partialPaths []string) {
+func (r *partialResolver) validateAll(ctx context.Context, partialPaths []string) error {
 	for _, ppath := range partialPaths {
 		r.partialSet[ppath] = true
 	}
 	for _, ppath := range partialPaths {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if r.state[ppath] == stateUnvisited {
 			_, _ = r.resolvePartial(ppath, nil)
 		}
 	}
+	return nil
 }
 
 func (r *partialResolver) resolveSource(path string) (*Source, error) {
@@ -199,42 +204,42 @@ func (r *partialResolver) resolveSource(path string) (*Source, error) {
 	return mergeAncestors(chain, raw.src, false)
 }
 
-func resolveCollectRoot(scopeDir, srcRoot string, explicitSourceDir, requireExists bool) (root, allowedRoot string, errs []PathError) {
+func resolveCollectRoot(scopeDir, srcRoot string, explicitSourceDir, requireExists bool) (root, allowedRoot string, err error) {
 	if explicitSourceDir {
 		return resolveExplicitCollectRoot(srcRoot)
 	}
 	return resolveScopedCollectRoot(scopeDir, srcRoot, requireExists)
 }
 
-func resolveExplicitCollectRoot(srcRoot string) (root, allowedRoot string, errs []PathError) {
-	info, err := os.Stat(srcRoot)
-	if err != nil {
-		err = fsutil.WrapNotDirErr(err)
-		if errors.Is(err, os.ErrNotExist) {
+func resolveExplicitCollectRoot(srcRoot string) (root, allowedRoot string, err error) {
+	info, statErr := os.Stat(srcRoot)
+	if statErr != nil {
+		statErr = fsutil.WrapNotDirErr(statErr)
+		if errors.Is(statErr, os.ErrNotExist) {
 			if parentErr := fsutil.CheckParentDirs(filepath.Dir(srcRoot)); parentErr != nil {
-				return "", "", []PathError{{Path: srcRoot, Message: parentErr.Error(), Err: parentErr}}
+				return "", "", PathError{Path: srcRoot, Message: parentErr.Error(), Err: parentErr}
 			}
-			return "", "", []PathError{{Path: srcRoot, Message: "source directory does not exist", Err: err}}
+			return "", "", PathError{Path: srcRoot, Message: "source directory does not exist", Err: statErr}
 		}
-		return "", "", []PathError{{Path: srcRoot, Message: err.Error(), Err: err}}
+		return "", "", PathError{Path: srcRoot, Message: statErr.Error(), Err: statErr}
 	}
 	if !info.IsDir() {
-		return "", "", []PathError{{Path: srcRoot, Message: "source path is not a directory", Err: fsutil.ErrNonRegular}}
+		return "", "", PathError{Path: srcRoot, Message: "source path is not a directory", Err: fsutil.ErrNonRegular}
 	}
-	allowed, err := fsutil.ResolvePath(srcRoot)
-	if err != nil {
-		return "", "", []PathError{{Path: srcRoot, Message: err.Error(), Err: err}}
+	allowed, rerr := fsutil.ResolvePath(srcRoot)
+	if rerr != nil {
+		return "", "", PathError{Path: srcRoot, Message: rerr.Error(), Err: rerr}
 	}
 	return srcRoot, allowed, nil
 }
 
-func resolveScopedCollectRoot(scopeDir, srcRoot string, requireExists bool) (root, allowedRoot string, errs []PathError) {
-	if err := checkScopedSourceDir(scopeDir, srcRoot, requireExists); err != nil {
-		return "", "", []PathError{{Path: srcRoot, Message: err.Error(), Err: err}}
+func resolveScopedCollectRoot(scopeDir, srcRoot string, requireExists bool) (root, allowedRoot string, err error) {
+	if serr := checkScopedSourceDir(scopeDir, srcRoot, requireExists); serr != nil {
+		return "", "", PathError{Path: srcRoot, Message: serr.Error(), Err: serr}
 	}
-	allowed, err := fsutil.ResolvePath(scopeDir)
-	if err != nil {
-		return "", "", []PathError{{Path: srcRoot, Message: err.Error(), Err: err}}
+	allowed, rerr := fsutil.ResolvePath(scopeDir)
+	if rerr != nil {
+		return "", "", PathError{Path: srcRoot, Message: rerr.Error(), Err: rerr}
 	}
 	return srcRoot, allowed, nil
 }
@@ -275,34 +280,44 @@ func checkScopedSourceDir(scopeDir, srcRoot string, requireExists bool) error {
 }
 
 // Collect parses every concrete source and _*.md partial in srcRoot.
-func Collect(scopeDir, srcRoot string, explicitSourceDir bool, knownTargets map[string]bool, requireExists bool) ([]*Source, []string, []PathError) {
-	root, allowedRoot, rootErrs := resolveCollectRoot(scopeDir, srcRoot, explicitSourceDir, requireExists)
-	if len(rootErrs) > 0 {
-		return nil, nil, rootErrs
+// Pre-report directory or cancellation errors return a non-nil error; per-file
+// parse and partial errors are returned in the PathError slice.
+func Collect(ctx context.Context, scopeDir, srcRoot string, explicitSourceDir bool, knownTargets map[string]bool, requireExists bool) ([]*Source, []string, []PathError, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, nil, err
+	}
+	root, allowedRoot, rootErr := resolveCollectRoot(scopeDir, srcRoot, explicitSourceDir, requireExists)
+	if rootErr != nil {
+		return nil, nil, nil, rootErr
 	}
 	paths, partialPaths, err := listMarkdownFiles(root)
 	if err != nil {
 		if !explicitSourceDir && errors.Is(err, os.ErrNotExist) {
 			if isLink, _ := fsutil.IsSymlink(root); !isLink {
-				return nil, nil, nil
+				return nil, nil, nil, nil
 			}
 		}
 		err = fsutil.WrapNotDirErr(err)
-		return nil, nil, []PathError{{Path: root, Message: err.Error(), Err: err}}
+		return nil, nil, nil, PathError{Path: root, Message: err.Error(), Err: err}
 	}
 	scopeRoot, err := fsutil.OpenScope(allowedRoot)
 	if err != nil {
 		err = fsutil.WrapNotDirErr(err)
-		return nil, nil, []PathError{{Path: allowedRoot, Message: err.Error(), Err: err}}
+		return nil, nil, nil, PathError{Path: allowedRoot, Message: err.Error(), Err: err}
 	}
 	defer func() { _ = scopeRoot.Close() }()
 	resolver := newPartialResolver(root, knownTargets, allowedRoot, scopeRoot)
-	resolver.validateAll(partialPaths)
+	if err := resolver.validateAll(ctx, partialPaths); err != nil {
+		return nil, nil, nil, err
+	}
 	var out []*Source
 	for _, path := range paths {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, nil, err
+		}
 		src, err := resolver.resolveSource(path)
 		if err != nil {
-			if _, ok := errors.AsType[*frontmatter.InheritedPartialError](err); ok {
+			if _, ok := errors.AsType[*InheritedPartialError](err); ok {
 				continue
 			}
 			resolver.fatalErrors = append(resolver.fatalErrors, PathError{Path: path, Message: err.Error(), Err: err})
@@ -310,5 +325,5 @@ func Collect(scopeDir, srcRoot string, explicitSourceDir bool, knownTargets map[
 		}
 		out = append(out, src)
 	}
-	return out, partialPaths, resolver.fatalErrors
+	return out, partialPaths, resolver.fatalErrors, nil
 }

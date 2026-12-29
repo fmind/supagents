@@ -1,6 +1,7 @@
 package supagents
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -9,9 +10,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/fmind/supagents/v5/internal/fsutil"
-	"github.com/fmind/supagents/v5/internal/render"
-	"github.com/fmind/supagents/v5/internal/sources"
+	"github.com/fmind/supagents/v6/internal/fsutil"
+	"github.com/fmind/supagents/v6/internal/render"
+	"github.com/fmind/supagents/v6/internal/sources"
 )
 
 // CleanPlan holds orphaned outputs and any blockers preventing cleanup.
@@ -37,7 +38,10 @@ func (p CleanPlan) HasBlockers() bool {
 
 // Unlink re-verifies the ownership marker on path and removes it through the
 // os.OpenRoot handle pinned to the confinement root recorded by PlanClean.
-func (p CleanPlan) Unlink(path string) error {
+func (p CleanPlan) Unlink(ctx context.Context, path string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	root := p.orphanRoots[path]
 	if root == "" {
 		return fmt.Errorf("no confinement root recorded for %s", path)
@@ -46,13 +50,17 @@ func (p CleanPlan) Unlink(path string) error {
 }
 
 // PlanClean gathers orphaned marker-bearing files alongside any blocking diagnostics.
-// Precondition failures (config, scope, cwd, or unknown targets) return a non-nil error.
-func PlanClean(opts Options) (CleanPlan, error) {
-	resolved, err := resolveOpts(opts, true, false)
+// Pre-report failures (config, scope, cwd, unknown targets, unreadable source directory,
+// or context cancellation) return a non-nil error.
+func PlanClean(ctx context.Context, opts Options) (CleanPlan, error) {
+	resolved, err := resolveOpts(ctx, opts, true, false)
 	if err != nil {
 		return CleanPlan{}, err
 	}
-	rawSources, partialPaths, planned, fatal := collectAndPlanPaths(resolved, true)
+	rawSources, partialPaths, planned, fatal, err := collectAndPlanPaths(ctx, resolved, true)
+	if err != nil {
+		return CleanPlan{}, err
+	}
 	pubSources, plans := compilePlans(rawSources, planned)
 	inputs := buildInputIndex(pubSources, partialPaths, len(fatal) == 0)
 	fatal = append(fatal, checkPlanCollisions(plans, inputs, nil)...)
@@ -60,7 +68,10 @@ func PlanClean(opts Options) (CleanPlan, error) {
 	if plan.HasBlockers() {
 		return plan, nil
 	}
-	orphans, orphanRoots, scanErr := scanOrphans(rawSources, partialPaths, planned, resolved)
+	orphans, orphanRoots, scanErr, ctxErr := scanOrphans(ctx, rawSources, partialPaths, planned, resolved)
+	if ctxErr != nil {
+		return CleanPlan{}, ctxErr
+	}
 	if scanErr != nil {
 		plan.FatalErrors = []PathError{*scanErr}
 		return plan, nil //nolint:nilerr // per-path scan diagnostics belong in FatalErrors, not precondition error
@@ -94,7 +105,7 @@ func planAllExpectedPaths(rawSources []*sources.Source, partialPaths []string, p
 			if !ok {
 				continue
 			}
-			outPath, err := resolveOutputPath(src, tc, opts.scope, opts.cwd, block)
+			outPath, err := resolveOutputPath(src, tc, tname, opts, block)
 			if err != nil {
 				continue
 			}
@@ -111,30 +122,40 @@ func planAllExpectedPaths(rawSources []*sources.Source, partialPaths []string, p
 	return expected
 }
 
-func scanOrphans(rawSources []*sources.Source, partialPaths []string, planned []plannedPath, opts resolvedOptions) ([]string, map[string]string, *PathError) {
+func targetScopePath(tc TargetConfig, scope Scope) string {
+	if scope == ScopeGlobal {
+		return tc.GlobalPath
+	}
+	return tc.ProjectPath
+}
+
+func scanOrphans(ctx context.Context, rawSources []*sources.Source, partialPaths []string, planned []plannedPath, opts resolvedOptions) ([]string, map[string]string, *PathError, error) {
 	expected := planAllExpectedPaths(rawSources, partialPaths, planned, opts)
-	scopeDir, err := scopeRootDir(opts.scope, opts.cwd)
+	scopeDir, err := scopeRootDir(opts.scope, opts.cwd, opts.homeDir)
 	if err != nil {
-		return nil, nil, &PathError{Path: opts.cwd, Message: err.Error(), Err: err}
+		return nil, nil, &PathError{Path: opts.cwd, Message: err.Error(), Err: err}, nil
 	}
 	orphans := make(map[string]string)
 	orphanRoots := make(map[string]string)
 	for _, tname := range opts.config.TargetNames() {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, nil, err
+		}
 		if opts.targets != nil && !opts.targets[tname] {
 			continue
 		}
 		tc, _ := opts.config.Target(tname)
-		outDir, err := outputDir(tc, opts.scope, opts.cwd)
+		// Skip custom targets that are intentionally scoped only to the other scope when not explicitly filtered.
+		if opts.targets == nil && targetScopePath(tc, opts.scope) == "" {
+			continue
+		}
+		outDir, err := outputDir(tc, tname, opts.scope, opts.cwd, opts.homeDir)
 		if err != nil {
-			rawDir := tc.ProjectPath
-			if opts.scope == ScopeGlobal {
-				rawDir = tc.GlobalPath
-			}
-			return nil, nil, &PathError{Path: rawDir, Message: err.Error(), Err: err}
+			return nil, nil, &PathError{Path: targetScopePath(tc, opts.scope), Message: err.Error(), Err: err}, nil
 		}
 		allowSymlinkDir := opts.scope != ScopeProject || opts.config.isExplicitProject(tname)
 		if scanErr := scanTargetDir(outDir, tc, scopeDir, expected, orphans, orphanRoots, allowSymlinkDir); scanErr != nil {
-			return nil, nil, scanErr
+			return nil, nil, scanErr, nil
 		}
 	}
 	keys := slices.Sorted(maps.Keys(orphans))
@@ -142,7 +163,7 @@ func scanOrphans(rawSources []*sources.Source, partialPaths []string, planned []
 	for _, k := range keys {
 		out = append(out, orphans[k])
 	}
-	return out, orphanRoots, nil
+	return out, orphanRoots, nil, nil
 }
 
 func handleDirOpenErr(outDir string, err error) *PathError {

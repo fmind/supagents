@@ -5,10 +5,9 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/google/go-cmp/cmp"
 	"go.yaml.in/yaml/v4"
 
-	"github.com/fmind/supagents/v5/internal/frontmatter"
+	"github.com/fmind/supagents/v6/internal/frontmatter"
 )
 
 func isLowerKey(s string) bool {
@@ -115,7 +114,7 @@ func FuzzFrontmatterCloneAndDumpDeterminism(f *testing.F) {
 
 		d1, err1 := frontmatter.DumpYAML(m)
 		d2, err2 := frontmatter.DumpYAML(m)
-		if err1 != nil || err2 != nil || cmp.Diff(d1, d2) != "" {
+		if err1 != nil || err2 != nil || d1 != d2 {
 			t.Fatalf("DumpYAML not deterministic: err=(%v,%v)", err1, err2)
 		}
 		parsed, err := frontmatter.ParseMapping(d1)

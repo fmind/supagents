@@ -1,6 +1,6 @@
-// Package checkhosts probes installed coding-harness CLIs against a synthetic
+// Package hosts probes installed coding-harness CLIs against a synthetic
 // compiled reviewer profile without executing any model calls.
-package checkhosts
+package hosts
 
 import (
 	"bytes"
@@ -16,31 +16,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	supagents "github.com/fmind/supagents/v5"
-	"github.com/fmind/supagents/v5/internal/fsutil"
+	supagents "github.com/fmind/supagents/v6"
+	"github.com/fmind/supagents/v6/internal/fsutil"
+	"github.com/fmind/supagents/v6/internal/targets"
 )
-
-type hostSpec struct {
-	Target     string
-	Executable string
-	Discovery  []string
-}
-
-var hosts = []hostSpec{
-	{Target: "AGY", Executable: "agy", Discovery: []string{"agent"}},
-	{Target: "CLAUDE", Executable: "claude"},
-	{Target: "CODEX", Executable: "codex"},
-	{Target: "COPILOT", Executable: "copilot"},
-	{Target: "CURSOR", Executable: "cursor-agent"},
-	{Target: "FACTORY", Executable: "droid"},
-	{Target: "GEMINI", Executable: "gemini"},
-	{Target: "GROK", Executable: "grok", Discovery: []string{"inspect", "--json"}},
-	{Target: "KILO", Executable: "kilo"},
-	{Target: "KIRO", Executable: "kiro-cli"},
-	{Target: "OPENCODE", Executable: "opencode", Discovery: []string{"debug", "agents", "--standalone"}},
-	{Target: "PI", Executable: "pi"},
-	{Target: "VIBE", Executable: "vibe"},
-}
 
 var allowedEnvKeys = map[string]bool{
 	"PATH":       true,
@@ -133,50 +112,52 @@ func Probe(ctx context.Context, examplePath string, out io.Writer) (bool, error)
 		return false, err
 	}
 
-	built, err := supagents.Build(supagents.BuildOptions{
+	built, err := supagents.Build(ctx, supagents.BuildOptions{
 		Scope:  supagents.ScopeProject,
 		Config: supagents.DefaultConfig(),
 		CWD:    project,
 		Strict: true,
 	})
-	if err != nil || len(built.FatalErrors) > 0 || built.ErrorCount() > 0 || built.WarningCount() > 0 {
+	if err != nil {
+		return false, err
+	}
+	if !built.OK(true) {
 		return false, errors.New("synthetic compatibility source did not compile cleanly")
 	}
 
 	// Standalone `agy agent` lists global profiles; compile into a disposable HOME.
 	probeHome := filepath.Join(project, "home")
-	targets := supagents.DefaultTargets()
-	agy := targets["AGY"]
-	agy.GlobalPath = filepath.Join(probeHome, ".gemini", "config", "agents")
-	targets["AGY"] = agy
-	agyCfg, err := supagents.NewConfig(targets)
-	if err != nil {
+	if err := os.MkdirAll(probeHome, 0o700); err != nil {
 		return false, err
 	}
-	globalBuild, err := supagents.Build(supagents.BuildOptions{
+	globalBuild, err := supagents.Build(ctx, supagents.BuildOptions{
 		Scope:     supagents.ScopeGlobal,
-		Config:    agyCfg,
+		Config:    supagents.DefaultConfig(),
 		CWD:       project,
+		HomeDir:   probeHome,
 		SourceDir: srcDir,
 		Targets:   []string{"AGY"},
 		Strict:    true,
 	})
-	if err != nil || len(globalBuild.FatalErrors) > 0 || globalBuild.ErrorCount() > 0 || globalBuild.WarningCount() > 0 {
+	if err != nil {
+		return false, err
+	}
+	if !globalBuild.OK(true) {
 		return false, errors.New("synthetic global AGY profile did not compile cleanly")
 	}
 
 	env := probeEnv(os.Environ(), probeHome)
 	passed := true
-	for _, spec := range hosts {
+	for _, spec := range targets.Bundled {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
 		scope := "project"
-		if spec.Target == "AGY" {
+		if spec.Name == "AGY" {
 			scope = "global"
 		}
 		rec := Record{
-			Target:             spec.Target,
+			Target:             spec.Name,
 			Compiled:           true,
 			Version:            "unavailable",
 			Discovery:          "not tested",
@@ -267,7 +248,7 @@ func probeEnv(base []string, probeHome string) []string {
 	)
 }
 
-func probeHost(ctx context.Context, spec hostSpec, cmdPath, project string, env []string, rec *Record) bool {
+func probeHost(ctx context.Context, spec targets.Spec, cmdPath, project string, env []string, rec *Record) bool {
 	verOut, verErr, timedOut, err := runBounded(ctx, cmdPath, []string{"--version"}, project, env)
 	if err != nil {
 		if !timedOut && isUnconfiguredMiseShim(cmdPath, verErr) {

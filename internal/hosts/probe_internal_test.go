@@ -1,4 +1,4 @@
-package checkhosts
+package hosts
 
 import (
 	"errors"
@@ -7,9 +7,8 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/google/go-cmp/cmp"
-
-	supagents "github.com/fmind/supagents/v5"
+	supagents "github.com/fmind/supagents/v6"
+	"github.com/fmind/supagents/v6/internal/targets"
 )
 
 func TestFormatProbeErrorRuneSafe(t *testing.T) {
@@ -97,13 +96,16 @@ func TestIsUnconfiguredMiseShimAndFormatProbeError(t *testing.T) {
 
 func TestHostsParityWithDefaultTargets(t *testing.T) {
 	t.Parallel()
-	got := make([]string, 0, len(hosts))
-	for _, h := range hosts {
-		got = append(got, h.Target)
+	got := make([]string, 0, len(targets.Bundled))
+	for _, spec := range targets.Bundled {
+		if spec.Executable == "" {
+			t.Errorf("bundled target %q missing executable", spec.Name)
+		}
+		got = append(got, spec.Name)
 	}
 	slices.Sort(got)
 	want := supagents.DefaultConfig().TargetNames()
-	if diff := cmp.Diff(want, got); diff != "" {
-		t.Fatalf("checkhosts hosts mismatch vs DefaultConfig (-want +got):\n%s", diff)
+	if !slices.Equal(want, got) {
+		t.Fatalf("targets.Bundled names = %v, want %v", got, want)
 	}
 }

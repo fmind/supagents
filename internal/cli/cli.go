@@ -15,8 +15,8 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	supagents "github.com/fmind/supagents/v5"
-	"github.com/fmind/supagents/v5/internal/fsutil"
+	supagents "github.com/fmind/supagents/v6"
+	"github.com/fmind/supagents/v6/internal/fsutil"
 )
 
 const (
@@ -70,6 +70,15 @@ func validateColorMode(v string) error {
 		return nil
 	default:
 		return cli.Exit(fmt.Errorf("invalid --color value %q (expected auto, always, or never)", v), exitUsage)
+	}
+}
+
+func validateScopeMode(v string) error {
+	switch v {
+	case "", string(supagents.ScopeProject), string(supagents.ScopeGlobal):
+		return nil
+	default:
+		return cli.Exit(fmt.Errorf("invalid --scope value %q (expected project or global)", v), exitUsage)
 	}
 }
 
@@ -264,6 +273,9 @@ func attachFlagCapture(cmd *cli.Command, capture func(*cli.Command)) {
 		if c.IsSet("color") && c.String("color") == "" {
 			return ctx, cli.Exit(errors.New(`invalid --color value "" (expected auto, always, or never)`), exitUsage)
 		}
+		if c != c.Root() && c.IsSet("scope") && c.String("scope") == "" {
+			return ctx, cli.Exit(errors.New(`invalid --scope value "" (expected project or global)`), exitUsage)
+		}
 		if prevBefore != nil {
 			return prevBefore(ctx, c)
 		}
@@ -288,23 +300,30 @@ func signalExitCode(ctx context.Context) (int, bool) {
 	return 0, false
 }
 
-func classifyErrorCode(err error, msg string) string {
+func classifyErrorCode(err error) string {
+	if err == nil {
+		return "runtime_error"
+	}
 	if ce, ok := errors.AsType[*supagents.ConfigError](err); ok {
 		if ce.Err != nil {
-			return classifyErrorCode(ce.Err, "")
+			return classifyErrorCode(ce.Err)
 		}
 		return "runtime_error"
 	}
-	if errors.Is(err, context.DeadlineExceeded) {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
 		return "timeout"
-	}
-	if errors.Is(err, os.ErrNotExist) {
+	case errors.Is(err, supagents.ErrScopeRequired), errors.Is(err, supagents.ErrUnknownTarget):
+		return "usage_error"
+	case errors.Is(err, os.ErrNotExist):
 		return "not_found"
-	}
-	if errors.Is(err, os.ErrPermission) {
+	case errors.Is(err, os.ErrPermission):
 		return "io_error"
-	}
-	if errors.Is(err, os.ErrExist) || errors.Is(err, fsutil.ErrSymlink) || errors.Is(err, fsutil.ErrNonRegular) {
+	case errors.Is(err, os.ErrExist),
+		errors.Is(err, supagents.ErrUnownedFile),
+		errors.Is(err, supagents.ErrCollision),
+		errors.Is(err, supagents.ErrSymlink),
+		errors.Is(err, supagents.ErrNonRegular):
 		return "conflict"
 	}
 	if _, ok := errors.AsType[*fs.PathError](err); ok {
@@ -313,21 +332,7 @@ func classifyErrorCode(err error, msg string) string {
 	if _, ok := errors.AsType[*os.LinkError](err); ok {
 		return "io_error"
 	}
-	lower := strings.ToLower(msg)
-	switch {
-	case strings.Contains(lower, "already exists") || strings.Contains(lower, "refusing") ||
-		strings.Contains(lower, "refuses ") || strings.Contains(lower, "multiple outputs") ||
-		strings.Contains(lower, "output would overwrite") || strings.Contains(lower, "targets protected directory") ||
-		strings.Contains(lower, "cannot clean"):
-		return "conflict"
-	case strings.Contains(lower, "write failed") || strings.Contains(lower, "permission denied") ||
-		strings.Contains(lower, "cannot access"):
-		return "io_error"
-	case strings.Contains(lower, "does not exist"):
-		return "not_found"
-	default:
-		return "runtime_error"
-	}
+	return "runtime_error"
 }
 
 func emitCLIError(stderr io.Writer, flags runFlags, code string, exitCode int, msg, hint string) {
@@ -391,26 +396,23 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		emitCLIError(stderr, flags, errCode, code, err.Error(), hint)
 		return code
 	}
-	emitCLIError(stderr, flags, classifyErrorCode(err, err.Error()), exitFail, err.Error(), "")
+	emitCLIError(stderr, flags, classifyErrorCode(err), exitFail, err.Error(), "")
 	return exitFail
 }
 
 func sharedFlags() []cli.Flag {
 	return []cli.Flag{
-		&cli.BoolFlag{
-			Name:    "global",
-			Aliases: []string{"g"},
-			Usage:   "Operate on global scope (~/.agents/supagents/).",
-		},
-		&cli.BoolFlag{
-			Name:    "project",
-			Aliases: []string{"p"},
-			Usage:   "Operate on project scope (./.agents/supagents/).",
+		&cli.StringFlag{
+			Name:      "scope",
+			Aliases:   []string{"s"},
+			Sources:   cli.EnvVars("SUPAGENTS_SCOPE"),
+			Usage:     "Target scope: project or global (auto-detected when unset).",
+			Validator: validateScopeMode,
 		},
 		&cli.StringSliceFlag{
 			Name:    "target",
 			Aliases: []string{"t"},
-			Usage:   "Operate only on the named target(s); repeatable, case-insensitive.",
+			Usage:   "Operate only on the named target(s), repeatable and case-insensitive.",
 		},
 		&cli.StringFlag{
 			Name:    "config",
@@ -421,7 +423,7 @@ func sharedFlags() []cli.Flag {
 		&cli.StringFlag{
 			Name:    "source-dir",
 			Sources: cli.EnvVars("SUPAGENTS_SOURCE_DIR"),
-			Usage:   "Override the source directory; scope still selects outputs.",
+			Usage:   "Override the source directory (requires --scope or SUPAGENTS_SCOPE).",
 		},
 		&cli.BoolFlag{
 			Name:    "quiet",
@@ -511,7 +513,7 @@ func newRootCommand(stdin io.Reader, stdout, stderr io.Writer, version string, u
 			}
 			return cli.Exit("", exitUsage)
 		},
-		Description: "Examples:\n  supagents init reviewer --project --target claude --target codex\n  supagents build --project --diff\n  supagents build --project --strict\n  supagents check --project --strict --json\n  supagents clean --project --dry-run\n\nExit codes:\n  0    Success\n  1    Operational error (drift, source/config/I/O error, strict warning, or refused write)\n  2    CLI usage error (invalid flags, unknown --target, or missing subcommand)\n  130  Interrupted (SIGINT)\n  143  Terminated (SIGTERM)",
+		Description: "Examples:\n  supagents init reviewer --scope project --target claude --target codex\n  supagents build --scope project --diff\n  supagents build --scope project --strict\n  supagents check --scope project --strict --json\n  supagents clean --scope project --dry-run\n\nExit codes:\n  0    Success\n  1    Operational error (drift, source/config/I/O error, strict warning, or refused write)\n  2    CLI usage error (invalid flags, unknown --target, or missing subcommand)\n  130  Interrupted (SIGINT)\n  143  Terminated (SIGTERM)",
 		Commands: []*cli.Command{
 			buildCommand(stdin, stdout, stderr, onUsage),
 			checkCommand(stdin, stdout, stderr, onUsage),
@@ -533,17 +535,18 @@ func validatePathFlag(c *cli.Command, name string) (string, error) {
 	return val, nil
 }
 
-func resolveScope(c *cli.Command, cwd string) (supagents.Scope, bool, error) {
-	globalScope := c.Bool("global")
-	projectScope := c.Bool("project")
-	if globalScope && projectScope {
-		return "", false, cli.Exit(errors.New("--global and --project are mutually exclusive"), exitUsage)
+func resolveScope(c *cli.Command, cwd string, hasSourceDir bool) (supagents.Scope, bool, error) {
+	raw := c.String("scope")
+	if raw != "" {
+		return supagents.Scope(raw), true, nil
 	}
-	if globalScope {
-		return supagents.ScopeGlobal, true, nil
-	}
-	if projectScope {
-		return supagents.ScopeProject, true, nil
+	if hasSourceDir {
+		return "", false, cliError{
+			code:     "usage_error",
+			exitCode: exitUsage,
+			msg:      "--scope is required when --source-dir is set",
+			hint:     "Pass --scope project or --scope global (or set SUPAGENTS_SCOPE).",
+		}
 	}
 	return supagents.DetectScope(cwd), false, nil
 }
@@ -561,7 +564,7 @@ func prepare(c *cli.Command, stdin io.Reader, stdout, stderr io.Writer) (*runCon
 	if err != nil {
 		return nil, cliError{code: "io_error", exitCode: exitFail, msg: fmt.Sprintf("cannot determine working directory: %v", err)}
 	}
-	scope, explicitScope, err := resolveScope(c, cwd)
+	scope, explicitScope, err := resolveScope(c, cwd, rawSrc != "")
 	if err != nil {
 		return nil, err
 	}
@@ -571,10 +574,13 @@ func prepare(c *cli.Command, stdin io.Reader, stdout, stderr io.Writer) (*runCon
 		if err != nil {
 			return nil, cli.Exit(fmt.Errorf("source directory cannot be expanded: %w", err), exitUsage)
 		}
+		if !filepath.IsAbs(resolvedSrc) {
+			resolvedSrc = filepath.Join(cwd, resolvedSrc)
+		}
 	}
 	cfg, err := supagents.LoadConfig(rawCfg)
 	if err != nil {
-		return nil, cliError{code: classifyErrorCode(err, err.Error()), exitCode: exitFail, msg: err.Error()}
+		return nil, cliError{code: classifyErrorCode(err), exitCode: exitFail, msg: err.Error()}
 	}
 	var targets []string
 	if rawTargets := c.StringSlice("target"); len(rawTargets) > 0 {
@@ -585,7 +591,7 @@ func prepare(c *cli.Command, stdin io.Reader, stdout, stderr io.Writer) (*runCon
 	}
 	effectiveDir := resolvedSrc
 	if effectiveDir == "" {
-		effectiveDir, err = supagents.SourceRoot(scope, cwd)
+		effectiveDir, err = supagents.SourceRoot(scope, cwd, "")
 		if err != nil {
 			return nil, cliError{code: "runtime_error", exitCode: exitFail, msg: fmt.Sprintf("cannot resolve source directory: %v", err)}
 		}
