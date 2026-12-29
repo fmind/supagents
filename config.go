@@ -265,25 +265,13 @@ func (tc TargetConfig) withDefaults() TargetConfig {
 func DefaultTargets() map[string]TargetConfig {
 	out := make(map[string]TargetConfig, len(bundledTargets))
 	for _, spec := range bundledTargets {
-		suffix := spec.filenameSuffix
-		if suffix == "" {
-			suffix = ".md"
-		}
-		format := spec.format
-		if format == "" {
-			format = FormatMarkdown
-		}
-		bodyKey := spec.bodyKey
-		if bodyKey == "" {
-			bodyKey = defaultBodyKey
-		}
 		out[spec.name] = TargetConfig{
 			GlobalPath:     spec.globalPath,
 			ProjectPath:    spec.projectPath,
-			FilenameSuffix: suffix,
-			Format:         format,
-			BodyKey:        bodyKey,
-		}
+			FilenameSuffix: spec.filenameSuffix,
+			Format:         spec.format,
+			BodyKey:        spec.bodyKey,
+		}.withDefaults()
 	}
 	return out
 }
@@ -390,9 +378,10 @@ func (c *Config) knownSet() map[string]bool {
 }
 
 // UserConfigPath returns the XDG-compliant user config file location.
+// Relative XDG_CONFIG_HOME values are ignored per the XDG Base Directory Specification.
 func UserConfigPath() (string, error) {
 	base := os.Getenv("XDG_CONFIG_HOME")
-	if base == "" {
+	if base == "" || !filepath.IsAbs(base) {
 		base = "~/.config"
 	}
 	expanded, err := fsutil.ExpandUser(base)
@@ -423,12 +412,12 @@ func LoadConfig(path string) (*Config, error) {
 	_, lerr := os.Lstat(resolved)
 	existsOrLink := lerr == nil
 	if lerr != nil && !errors.Is(lerr, os.ErrNotExist) {
-		return nil, &ConfigError{Message: "cannot access config path " + resolved, Err: lerr}
+		return nil, &ConfigError{Message: "cannot access config path " + resolved, Err: fsutil.WrapNotDirErr(lerr)}
 	}
 	info, serr := os.Stat(resolved)
 	isFile := serr == nil && info.Mode().IsRegular()
 	if serr != nil && !errors.Is(serr, os.ErrNotExist) {
-		return nil, &ConfigError{Message: "cannot access config path " + resolved, Err: serr}
+		return nil, &ConfigError{Message: "cannot access config path " + resolved, Err: fsutil.WrapNotDirErr(serr)}
 	}
 	if explicit && !existsOrLink {
 		return nil, &ConfigError{Message: "config file " + resolved, Err: os.ErrNotExist}

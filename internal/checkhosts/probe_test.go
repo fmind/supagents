@@ -2,7 +2,9 @@ package checkhosts_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json/v2"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -50,6 +52,37 @@ func TestProbeMissingReviewerNameFails(t *testing.T) {
 	var out bytes.Buffer
 	if _, err := checkhosts.Probe(t.Context(), bad, &out); err == nil {
 		t.Fatal("expected error when name: reviewer is missing")
+	}
+}
+
+func TestProbeHandlesCRLFAndCanceledContext(t *testing.T) {
+	emptyBin := t.TempDir()
+	t.Setenv("PATH", emptyBin)
+
+	raw, err := os.ReadFile(filepath.Join("..", "..", "examples", "reviewer.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	crlfPath := filepath.Join(t.TempDir(), "reviewer-crlf.md")
+	crlf := strings.ReplaceAll(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n", "\r\n")
+	if err := os.WriteFile(crlfPath, []byte(crlf), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	ok, err := checkhosts.Probe(t.Context(), crlfPath, &out)
+	if err != nil || !ok {
+		t.Fatalf("Probe(CRLF) = (%v, %v), want (true, nil)", ok, err)
+	}
+
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	var canceledOut bytes.Buffer
+	if _, err := checkhosts.Probe(canceled, crlfPath, &canceledOut); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Probe(canceled) err = %v, want context.Canceled", err)
+	}
+	if canceledOut.Len() != 0 {
+		t.Fatalf("Probe(canceled) wrote unexpected output: %q", canceledOut.String())
 	}
 }
 

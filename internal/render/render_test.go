@@ -215,7 +215,10 @@ func TestOutputDiff(t *testing.T) {
 	if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	diff, err := render.OutputDiffInScope("", path, "new\n", nil)
+	if _, err := render.OutputDiffInScope("", path, "new\n", nil); err == nil {
+		t.Fatal("OutputDiffInScope with empty scopeDir must fail closed")
+	}
+	diff, err := render.OutputDiffInScope(dir, path, "new\n", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +226,7 @@ func TestOutputDiff(t *testing.T) {
 		t.Fatalf("unexpected diff:\n%s", diff)
 	}
 
-	addDiff, err := render.OutputDiffInScope("", filepath.Join(dir, "missing.md"), "line\n", nil)
+	addDiff, err := render.OutputDiffInScope(dir, filepath.Join(dir, "missing.md"), "line\n", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +234,7 @@ func TestOutputDiff(t *testing.T) {
 		t.Fatalf("unexpected add diff:\n%s", addDiff)
 	}
 
-	delDiff, err := render.OutputDiffInScope("", path, "", nil)
+	delDiff, err := render.OutputDiffInScope(dir, path, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

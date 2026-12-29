@@ -112,6 +112,17 @@ func TestCollectSlotAmplificationRejected(t *testing.T) {
 	if len(errs) == 0 || !strings.Contains(errs[0].Message, "at most one {{BODY}}") {
 		t.Fatalf("expected single {{BODY}} error, got %+v", errs)
 	}
+
+	// Each partial has <= 1 {{BODY}} slot individually, but merging amplifies into two slots.
+	dirMerged := t.TempDir()
+	writeFile(t, dirMerged, "_a.md", "---\nCLAUDE: {}\n---\n{{BO{{BODY}}DY}}\n")
+	writeFile(t, dirMerged, "_b.md", "---\nextends: _a\nCLAUDE: {}\n---\nDY}}\n{{BO\n")
+	writeFile(t, dirMerged, "leaf.md", "---\nextends: _b\n---\nBody.\n")
+
+	_, _, mergedErrs := sources.Collect(dirMerged, dirMerged, true, testTargets, true)
+	if len(mergedErrs) == 0 || !strings.Contains(mergedErrs[0].Message, "merged partial body") {
+		t.Fatalf("expected merged partial body slot amplification error, got %+v", mergedErrs)
+	}
 }
 
 func TestCollectDuplicateTargetKeyRejected(t *testing.T) {

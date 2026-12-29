@@ -23,17 +23,19 @@ type partialResolver struct {
 	root         string
 	knownTargets map[string]bool
 	allowedRoot  string
+	scopeRoot    *fsutil.ScopeRoot
 	ancestors    map[string][]*Source
 	partialSet   map[string]bool
 	state        map[string]uint8
 	fatalErrors  []PathError
 }
 
-func newPartialResolver(root string, knownTargets map[string]bool, allowedRoot string) *partialResolver {
+func newPartialResolver(root string, knownTargets map[string]bool, allowedRoot string, scopeRoot *fsutil.ScopeRoot) *partialResolver {
 	return &partialResolver{
 		root:         root,
 		knownTargets: knownTargets,
 		allowedRoot:  allowedRoot,
+		scopeRoot:    scopeRoot,
 		ancestors:    make(map[string][]*Source),
 		partialSet:   make(map[string]bool),
 		state:        make(map[string]uint8),
@@ -63,7 +65,7 @@ func (r *partialResolver) loadPartial(ppath string) (cachedRaw, error) {
 	if !info.Mode().IsRegular() {
 		return cachedRaw{}, &frontmatter.ParseError{Message: "partial is not a regular file: " + filepath.Base(ppath)}
 	}
-	return parseSingle(ppath, r.root, r.knownTargets, true, r.allowedRoot)
+	return parseSingle(ppath, r.root, r.knownTargets, true, r.allowedRoot, r.scopeRoot)
 }
 
 func appendUniqueAncestors(dst []*Source, seen map[string]bool, chain []*Source) []*Source {
@@ -178,7 +180,7 @@ func (r *partialResolver) validateAll(partialPaths []string) {
 }
 
 func (r *partialResolver) resolveSource(path string) (*Source, error) {
-	raw, err := parseSingle(path, r.root, r.knownTargets, false, r.allowedRoot)
+	raw, err := parseSingle(path, r.root, r.knownTargets, false, r.allowedRoot, r.scopeRoot)
 	if err != nil {
 		return nil, err
 	}
@@ -278,7 +280,7 @@ func Collect(scopeDir, srcRoot string, explicitSourceDir bool, knownTargets map[
 	if len(rootErrs) > 0 {
 		return nil, nil, rootErrs
 	}
-	paths, err := IterMarkdownFiles(root, false)
+	paths, partialPaths, err := listMarkdownFiles(root)
 	if err != nil {
 		if !explicitSourceDir && errors.Is(err, os.ErrNotExist) {
 			if isLink, _ := fsutil.IsSymlink(root); !isLink {
@@ -288,12 +290,13 @@ func Collect(scopeDir, srcRoot string, explicitSourceDir bool, knownTargets map[
 		err = fsutil.WrapNotDirErr(err)
 		return nil, nil, []PathError{{Path: root, Message: err.Error(), Err: err}}
 	}
-	partialPaths, err := IterMarkdownFiles(root, true)
+	scopeRoot, err := fsutil.OpenScope(allowedRoot)
 	if err != nil {
 		err = fsutil.WrapNotDirErr(err)
-		return nil, nil, []PathError{{Path: root, Message: err.Error(), Err: err}}
+		return nil, nil, []PathError{{Path: allowedRoot, Message: err.Error(), Err: err}}
 	}
-	resolver := newPartialResolver(root, knownTargets, allowedRoot)
+	defer func() { _ = scopeRoot.Close() }()
+	resolver := newPartialResolver(root, knownTargets, allowedRoot, scopeRoot)
 	resolver.validateAll(partialPaths)
 	var out []*Source
 	for _, path := range paths {

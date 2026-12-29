@@ -100,6 +100,28 @@ func WrapNotDirErr(err error) error {
 	return err
 }
 
+func expandSymlinkStep(cur, next, origPath string, queue []string) (nextCur string, nextQueue []string, err error) {
+	target, err := os.Readlink(next)
+	if err != nil {
+		return "", nil, err
+	}
+	if IsUNCOrDevicePath(target) {
+		return "", nil, fmt.Errorf("%w: %s", ErrUNCPath, origPath)
+	}
+	target = filepath.FromSlash(target)
+	nextCur = cur
+	if filepath.IsAbs(target) {
+		nextCur = rootPrefix(target)
+	} else if filepath.Separator == '\\' && strings.HasPrefix(target, `\`) {
+		nextCur = rootPrefix(cur)
+	}
+	targetParts := splitAbsParts(target)
+	nextQueue = make([]string, 0, len(targetParts)+len(queue))
+	nextQueue = append(nextQueue, targetParts...)
+	nextQueue = append(nextQueue, queue...)
+	return nextCur, nextQueue, nil
+}
+
 // ResolvePath resolves symlinks and reparse points in path even when the leaf,
 // trailing segments, or targets do not yet exist. Components are walked left-to-right
 // so ".." is evaluated against the physical directory after preceding symlinks.
@@ -118,11 +140,18 @@ func ResolvePath(path string) (string, error) {
 	cur := rootPrefix(abs)
 	queue := splitAbsParts(abs)
 	hops := 0
+	curIsNonDir := false
 	for len(queue) > 0 {
 		part := queue[0]
 		queue = queue[1:]
+		if part == "" {
+			continue
+		}
+		if curIsNonDir {
+			return "", fmt.Errorf("%s is not a directory: %w", cur, ErrNonRegular)
+		}
 		switch part {
-		case "", ".":
+		case ".":
 			continue
 		case "..":
 			cur = filepath.Dir(cur)
@@ -139,30 +168,18 @@ func ResolvePath(path string) (string, error) {
 		}
 		if !IsReparseOrSymlink(info.Mode()) {
 			cur = next
+			curIsNonDir = !info.IsDir()
 			continue
 		}
 		hops++
 		if hops > maxSymlinkHops {
 			return "", fmt.Errorf("%w: %s", syscall.ELOOP, path)
 		}
-		target, err := os.Readlink(next)
+		cur, queue, err = expandSymlinkStep(cur, next, path, queue)
 		if err != nil {
 			return "", err
 		}
-		if IsUNCOrDevicePath(target) {
-			return "", fmt.Errorf("%w: %s", ErrUNCPath, path)
-		}
-		target = filepath.FromSlash(target)
-		if filepath.IsAbs(target) {
-			cur = rootPrefix(target)
-		} else if filepath.Separator == '\\' && strings.HasPrefix(target, `\`) {
-			cur = rootPrefix(cur)
-		}
-		targetParts := splitAbsParts(target)
-		nextQueue := make([]string, 0, len(targetParts)+len(queue))
-		nextQueue = append(nextQueue, targetParts...)
-		nextQueue = append(nextQueue, queue...)
-		queue = nextQueue
+		curIsNonDir = false
 	}
 	return filepath.Clean(cur), nil
 }

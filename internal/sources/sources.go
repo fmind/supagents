@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 
 	"go.yaml.in/yaml/v4"
@@ -67,27 +66,29 @@ type Source struct {
 	DisabledTargets   map[string]bool
 }
 
-// IterMarkdownFiles returns sorted concrete source paths (partial=false) or _*.md
-// partial paths (partial=true) directly inside root, including non-regular entries
+// listMarkdownFiles partitions concrete source paths and _*.md partial paths
+// directly inside root in one directory read, including non-regular entries
 // so downstream checks fail closed.
-func IterMarkdownFiles(root string, partial bool) ([]string, error) {
+func listMarkdownFiles(root string) (sourcePaths, partialPaths []string, err error) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var out []string
 	for _, entry := range entries {
 		name := entry.Name()
 		if filepath.Ext(name) != ".md" {
 			continue
 		}
-		if strings.HasPrefix(name, "_") != partial {
-			continue
+		full := filepath.Join(root, name)
+		if strings.HasPrefix(name, "_") {
+			partialPaths = append(partialPaths, full)
+		} else {
+			sourcePaths = append(sourcePaths, full)
 		}
-		out = append(out, filepath.Join(root, name))
 	}
-	sort.Strings(out)
-	return out, nil
+	slices.Sort(sourcePaths)
+	slices.Sort(partialPaths)
+	return sourcePaths, partialPaths, nil
 }
 
 func parseTargetBlock(name string, value *yaml.Node, src *Source) *TargetBlock {
@@ -200,8 +201,8 @@ func populateSourceFields(src *Source, fm *yaml.Node, knownTargets map[string]bo
 	}
 }
 
-func readSourceFile(path, kind string, partial bool, allowedRoot string) (string, error) {
-	text, err := readSourceContent(path, kind, partial, allowedRoot)
+func readSourceFile(path, kind string, partial bool, allowedRoot string, scopeRoot *fsutil.ScopeRoot) (string, error) {
+	text, err := readSourceContent(path, kind, partial, allowedRoot, scopeRoot)
 	if err != nil {
 		if errors.Is(err, fsutil.ErrNonRegular) {
 			return "", &frontmatter.ParseError{Message: fmt.Sprintf("%s is not a regular file: %s", kind, filepath.Base(path))}
@@ -214,8 +215,8 @@ func readSourceFile(path, kind string, partial bool, allowedRoot string) (string
 	return text, nil
 }
 
-func readSourceContent(path, kind string, partial bool, allowedRoot string) (string, error) {
-	if allowedRoot == "" {
+func readSourceContent(path, kind string, partial bool, allowedRoot string, scopeRoot *fsutil.ScopeRoot) (string, error) {
+	if allowedRoot == "" || scopeRoot == nil {
 		return fsutil.ReadRegularUTF8(path, !partial)
 	}
 	resolved, rerr := fsutil.ResolvePath(path)
@@ -234,11 +235,11 @@ func readSourceContent(path, kind string, partial bool, allowedRoot string) (str
 		if !fsutil.IsWithin(targetPath, allowedRoot) {
 			return "", &frontmatter.ParseError{Message: fmt.Sprintf("%s resolves outside allowed root: %s", kind, filepath.Base(path))}
 		}
-		return fsutil.ReadRegularUTF8InScope(allowedRoot, targetPath)
+		return scopeRoot.ReadRegularUTF8(targetPath)
 	}
 	// Open the resolved in-scope target with O_NOFOLLOW inside os.Root so
 	// legitimate in-scope absolute symlinks work while FIFOs and races fail closed.
-	return fsutil.ReadRegularUTF8InScope(allowedRoot, resolved)
+	return scopeRoot.ReadRegularUTF8(resolved)
 }
 
 type cachedRaw struct {
@@ -246,7 +247,7 @@ type cachedRaw struct {
 	extends []string
 }
 
-func parseSingle(path, root string, knownTargets map[string]bool, partial bool, allowedRoot string) (cachedRaw, error) {
+func parseSingle(path, root string, knownTargets map[string]bool, partial bool, allowedRoot string, scopeRoot *fsutil.ScopeRoot) (cachedRaw, error) {
 	re := frontmatter.SourceFilenameRe
 	kind := "source"
 	if partial {
@@ -257,7 +258,7 @@ func parseSingle(path, root string, knownTargets map[string]bool, partial bool, 
 	if !re.MatchString(base) {
 		return cachedRaw{}, &frontmatter.ParseError{Message: fmt.Sprintf("%s filename must match %s (got %q)", kind, re.String(), base)}
 	}
-	rawText, err := readSourceFile(path, kind, partial, allowedRoot)
+	rawText, err := readSourceFile(path, kind, partial, allowedRoot, scopeRoot)
 	if err != nil {
 		return cachedRaw{}, err
 	}

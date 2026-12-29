@@ -158,10 +158,10 @@ func (s *ScopeRoot) relPath(path string, allowRoot bool) (string, error) {
 }
 
 // ReadRegularUTF8InScope reads a non-symlink regular UTF-8 file confined to scopeDir
-// using os.OpenRoot when scopeDir is non-empty, failing closed if path resolves outside scopeDir.
+// using os.OpenRoot, failing closed when scopeDir is empty or path resolves outside scopeDir.
 func ReadRegularUTF8InScope(scopeDir, path string) (string, error) {
 	if scopeDir == "" {
-		return ReadRegularUTF8(path, false)
+		return "", errors.New("confinement scope directory is required")
 	}
 	scopeRoot, err := OpenScope(scopeDir)
 	if err != nil {
@@ -223,37 +223,14 @@ func writeSyncClose(f *os.File, content string) error {
 	return f.Close()
 }
 
-// AtomicWrite writes UTF-8 content to path through os.OpenRoot on its parent directory
-// via a same-directory temp file, fsync, and atomic rename honoring the process umask.
-// When checkExisting is non-nil, it is invoked on the current regular file content before rename.
-func AtomicWrite(path, content string, skipIfUnchanged bool, checkExisting func(content string) error) (bool, error) {
-	if !utf8.ValidString(content) {
-		return false, fmt.Errorf("%w: cannot write invalid UTF-8 to %s", ErrInvalidUTF8, path)
-	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o777); err != nil { //nolint:gosec // G301: honor process umask cleanly
-		return false, err
-	}
-	resolvedDir, err := ResolvePath(dir)
-	if err != nil {
-		return false, err
-	}
-	root, err := os.OpenRoot(resolvedDir)
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = root.Close() }()
-	return writeInRoot(root, filepath.Base(path), path, content, skipIfUnchanged, checkExisting)
-}
-
 // AtomicWriteInScope writes UTF-8 content atomically pinned to scopeDir via os.OpenRoot.
-// When scopeDir is non-empty, paths resolving outside scopeDir fail closed.
+// Empty scopeDir and paths resolving outside scopeDir fail closed.
 func AtomicWriteInScope(scopeDir, path, content string, skipIfUnchanged bool, checkExisting func(content string) error) (bool, error) {
 	if !utf8.ValidString(content) {
 		return false, fmt.Errorf("%w: cannot write invalid UTF-8 to %s", ErrInvalidUTF8, path)
 	}
 	if scopeDir == "" {
-		return AtomicWrite(path, content, skipIfUnchanged, checkExisting)
+		return false, errors.New("confinement scope directory is required")
 	}
 	scopeRoot, err := OpenScope(scopeDir)
 	if err != nil {
@@ -278,6 +255,23 @@ func resolveScopedWriteRel(resolvedScope, cleanAbsPath, displayPath string) (str
 		return "", fmt.Errorf("path resolves outside allowed root: %s", displayPath)
 	}
 	return rel, nil
+}
+
+func checkTargetRegularRoot(root *os.Root, rel, displayPath string) error {
+	info, err := root.Lstat(rel)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if IsReparseOrSymlink(info.Mode()) {
+		return fmt.Errorf("%w: %s", ErrSymlink, displayPath)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%w: %s", ErrNonRegular, displayPath)
+	}
+	return nil
 }
 
 func writeInRoot(root *os.Root, rel, displayPath, content string, skipIfUnchanged bool, checkExisting func(content string) error) (bool, error) {
@@ -305,9 +299,13 @@ func writeInRoot(root *os.Root, rel, displayPath, content string, skipIfUnchange
 	if err := writeSyncClose(f, content); err != nil {
 		return false, err
 	}
-	if err := checkBeforeRename(checkExisting, func() (string, error) {
-		return readRegularUTF8Root(root, rel, displayPath)
-	}); err != nil {
+	if checkExisting != nil {
+		if err := checkBeforeRename(checkExisting, func() (string, error) {
+			return readRegularUTF8Root(root, rel, displayPath)
+		}); err != nil {
+			return false, err
+		}
+	} else if err := checkTargetRegularRoot(root, rel, displayPath); err != nil {
 		return false, err
 	}
 	if err := root.Rename(tmpRel, rel); err != nil {

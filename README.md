@@ -95,7 +95,7 @@ The build writes `.claude/agents/reviewer.md` and `.codex/agents/reviewer.toml`.
 
 The [complete reviewer example](examples/reviewer.md) configures all 13 targets so you can keep only the ones you use.
 
-Only declared target blocks produce outputs; `OUTPUT` overrides a path within scope (`--allow-custom-output` widens past the target directory while staying confined to scope).
+Only declared target blocks produce outputs. `OUTPUT` overrides a path within scope, and `--allow-custom-output` widens past the target directory while staying confined to scope.
 
 ### Commands
 

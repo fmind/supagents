@@ -166,20 +166,27 @@ func TestCheckParentDirs(t *testing.T) {
 	}
 }
 
-func TestAtomicWrite(t *testing.T) {
+func TestAtomicWriteInScopeBasicsAndFailClosed(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	target := filepath.Join(dir, "nested", "agent.md")
 
-	changed, err := fsutil.AtomicWrite(target, "hello\n", true, nil)
+	if _, err := fsutil.AtomicWriteInScope("", target, "hello\n", false, nil); err == nil {
+		t.Fatal("AtomicWriteInScope with empty scopeDir must fail closed")
+	}
+	if _, err := fsutil.ReadRegularUTF8InScope("", target); err == nil {
+		t.Fatal("ReadRegularUTF8InScope with empty scopeDir must fail closed")
+	}
+
+	changed, err := fsutil.AtomicWriteInScope(dir, target, "hello\n", true, nil)
 	if err != nil || !changed {
 		t.Fatalf("first write = (%v, %v)", changed, err)
 	}
-	changed, err = fsutil.AtomicWrite(target, "hello\n", true, nil)
+	changed, err = fsutil.AtomicWriteInScope(dir, target, "hello\n", true, nil)
 	if err != nil || changed {
 		t.Fatalf("unchanged write = (%v, %v), want (false, nil)", changed, err)
 	}
-	if _, err := fsutil.AtomicWrite(target, string([]byte{0xff}), false, nil); !errors.Is(err, fsutil.ErrInvalidUTF8) {
+	if _, err := fsutil.AtomicWriteInScope(dir, target, string([]byte{0xff}), false, nil); !errors.Is(err, fsutil.ErrInvalidUTF8) {
 		t.Fatalf("invalid utf8 err = %v, want ErrInvalidUTF8", err)
 	}
 	data, err := os.ReadFile(target)
@@ -189,6 +196,24 @@ func TestAtomicWrite(t *testing.T) {
 	entries, err := os.ReadDir(filepath.Dir(target))
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("leftover temp files: %v (err=%v)", entries, err)
+	}
+
+	// checkExisting == nil still rejects overwriting a directory or symlink.
+	subDir := filepath.Join(dir, "nested", "as-dir.md")
+	if err := os.Mkdir(subDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fsutil.AtomicWriteInScope(dir, subDir, "overwrite\n", false, nil); !errors.Is(err, fsutil.ErrNonRegular) {
+		t.Fatalf("AtomicWriteInScope over dir = %v, want ErrNonRegular", err)
+	}
+	if runtime.GOOS != "windows" {
+		sym := filepath.Join(dir, "nested", "sym.md")
+		if err := os.Symlink(target, sym); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fsutil.AtomicWriteInScope(dir, sym, "overwrite\n", false, nil); !errors.Is(err, fsutil.ErrSymlink) {
+			t.Fatalf("AtomicWriteInScope over symlink = %v, want ErrSymlink", err)
+		}
 	}
 }
 
@@ -671,5 +696,26 @@ func TestReparseRawExpandAndEscapeHelpers(t *testing.T) {
 	want := "a\\u0009b\nc\\x1b[31m"
 	if escaped != want {
 		t.Fatalf("EscapeControlRunes = %q, want %q", escaped, want)
+	}
+}
+
+func TestResolvePathRejectsRegularFileTraversal(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	reg := filepath.Join(dir, "plain-file")
+	if err := os.WriteFile(reg, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := fsutil.ResolvePath(reg); err != nil || filepath.Base(got) != "plain-file" {
+		t.Fatalf("ResolvePath(regular leaf) = (%q, %v)", got, err)
+	}
+	for _, bad := range []string{
+		reg + string(filepath.Separator) + "child",
+		reg + string(filepath.Separator) + ".." + string(filepath.Separator) + "sibling",
+		reg + string(filepath.Separator) + ".",
+	} {
+		if _, err := fsutil.ResolvePath(bad); !errors.Is(err, fsutil.ErrNonRegular) {
+			t.Errorf("ResolvePath(%q) = %v, want ErrNonRegular", bad, err)
+		}
 	}
 }

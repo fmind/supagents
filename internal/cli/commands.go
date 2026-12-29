@@ -23,10 +23,7 @@ func rejectExtraArgs(c *cli.Command) error {
 func firstDiagnosticError(fatal []supagents.PathError, sources []*supagents.Source) (codeMsg, displayMsg string, err error) {
 	if len(fatal) > 0 {
 		pe := fatal[0]
-		if pe.Path != "" {
-			return pe.Message, pe.Path + ": " + pe.Message, pe.Err
-		}
-		return pe.Message, pe.Message, pe.Err
+		return pe.Message, pe.Error(), pe.Err
 	}
 	for _, src := range sources {
 		if len(src.Errors) > 0 {
@@ -335,11 +332,7 @@ func emitCleanOutput(ctx *runContext, processed []string, cleanErrs []jsonIssue,
 func firstCleanBlocker(plan supagents.CleanPlan) (code, displayMsg string) {
 	if len(plan.FatalErrors) > 0 {
 		pe := plan.FatalErrors[0]
-		msg := pe.Message
-		if pe.Path != "" {
-			msg = pe.Path + ": " + pe.Message
-		}
-		return classifyErrorCode(pe.Err, pe.Message), msg
+		return classifyErrorCode(pe.Err, pe.Message), pe.Error()
 	}
 	for _, src := range plan.Sources {
 		if len(src.Errors) > 0 {
@@ -589,11 +582,7 @@ func runList(goCtx context.Context, ctx *runContext) error {
 	if len(res.FatalErrors) > 0 {
 		if ctx.asJSON {
 			pe := res.FatalErrors[0]
-			msg := pe.Message
-			if pe.Path != "" {
-				msg = pe.Path + ": " + msg
-			}
-			return cliError{code: classifyErrorCode(pe.Err, pe.Message), exitCode: exitFail, msg: msg}
+			return cliError{code: classifyErrorCode(pe.Err, pe.Message), exitCode: exitFail, msg: pe.Error()}
 		}
 		for _, pe := range res.FatalErrors {
 			printPathError(ctx.stderr, pe, ctx.color)

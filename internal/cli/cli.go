@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -72,15 +73,6 @@ func validateColorMode(v string) error {
 	}
 }
 
-func effectiveBool(c *cli.Command, name string) bool {
-	for _, cmd := range c.Lineage() {
-		if cmd.IsSet(name) {
-			return cmd.Bool(name)
-		}
-	}
-	return c.Root().Bool(name)
-}
-
 func colorConfigFrom(c *cli.Command) colorConfig {
 	for _, cmd := range c.Lineage() {
 		if cmd.IsSet("no-color") && cmd.Bool("no-color") {
@@ -96,39 +88,37 @@ func colorConfigFrom(c *cli.Command) colorConfig {
 	return colorConfig{mode: "auto", noColor: false}
 }
 
-type prescanMeta struct {
-	valueFlags map[string]bool
-	subcmds    map[string]bool
-}
-
-func collectPrescanMeta(root *cli.Command) prescanMeta {
-	meta := prescanMeta{
-		valueFlags: make(map[string]bool),
-		subcmds:    make(map[string]bool, len(root.Commands)),
-	}
-	recordFlags := func(flags []cli.Flag) {
-		for _, f := range flags {
-			if _, isBool := f.(*cli.BoolFlag); isBool {
+func commandFlagSpecs(cmd *cli.Command) (valueFlags map[string]bool, hasJSON bool) {
+	valueFlags = make(map[string]bool)
+	for _, f := range cmd.Flags {
+		takesVal := false
+		if doc, ok := f.(cli.DocGenerationFlag); ok {
+			takesVal = doc.TakesValue()
+		}
+		for _, name := range f.Names() {
+			if name == "json" {
+				hasJSON = true
+			}
+			if !takesVal {
 				continue
 			}
-			for _, name := range f.Names() {
-				if len(name) == 1 {
-					meta.valueFlags["-"+name] = true
-				} else {
-					meta.valueFlags["--"+name] = true
-				}
+			if len(name) == 1 {
+				valueFlags["-"+name] = true
+			} else {
+				valueFlags["--"+name] = true
 			}
 		}
 	}
-	recordFlags(root.Flags)
-	for _, sub := range root.Commands {
-		meta.subcmds[sub.Name] = true
-		for _, alias := range sub.Aliases {
-			meta.subcmds[alias] = true
+	return valueFlags, hasJSON
+}
+
+func findSubcommand(cmd *cli.Command, name string) *cli.Command {
+	for _, sub := range cmd.Commands {
+		if sub.Name == name || slices.Contains(sub.Aliases, name) {
+			return sub
 		}
-		recordFlags(sub.Flags)
 	}
-	return meta
+	return nil
 }
 
 func parseBoolToken(v string) (val, ok bool) {
@@ -140,6 +130,17 @@ func parseBoolToken(v string) (val, ok bool) {
 	default:
 		return false, false
 	}
+}
+
+func isVersionFlagActive(a string) bool {
+	if a == "--version" {
+		return true
+	}
+	if raw, ok := strings.CutPrefix(a, "--version="); ok {
+		b, valid := parseBoolToken(raw)
+		return valid && b
+	}
+	return false
 }
 
 func applyPrescanColor(a string, cc *colorConfig) bool {
@@ -177,6 +178,9 @@ func applyPrescanJSON(a string, seenJSON *bool) bool {
 }
 
 type prescanState struct {
+	cur         *cli.Command
+	valueFlags  map[string]bool
+	hasJSON     bool
 	rootColor   colorConfig
 	subColor    colorConfig
 	subColorSet bool
@@ -194,17 +198,42 @@ func (s *prescanState) recordColor(tok string) {
 	}
 }
 
-func prescanFlags(args []string, meta prescanMeta) runFlags {
+func (s *prescanState) enterSubcommand(name string) bool {
+	sub := findSubcommand(s.cur, name)
+	if sub == nil {
+		return false
+	}
+	s.cur = sub
+	s.valueFlags, s.hasJSON = commandFlagSpecs(sub)
+	s.inSubcmd = true
+	return true
+}
+
+func (s *prescanState) recordFlag(tok string) (stopVersion bool) {
+	if !s.inSubcmd && isVersionFlagActive(tok) {
+		return true
+	}
+	if !s.hasJSON || !applyPrescanJSON(tok, &s.seenJSON) {
+		s.recordColor(tok)
+	}
+	return false
+}
+
+func prescanFlags(root *cli.Command, args []string) runFlags {
+	valueFlags, hasJSON := commandFlagSpecs(root)
 	s := prescanState{
-		rootColor: colorConfig{mode: "auto"},
-		subColor:  colorConfig{mode: "auto"},
+		cur:        root,
+		valueFlags: valueFlags,
+		hasJSON:    hasJSON,
+		rootColor:  colorConfig{mode: "auto"},
+		subColor:   colorConfig{mode: "auto"},
 	}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--" {
 			break
 		}
-		if meta.valueFlags[a] {
+		if s.valueFlags[a] {
 			if a == "--color" && i+1 < len(args) {
 				s.recordColor("--color=" + args[i+1])
 			}
@@ -212,24 +241,20 @@ func prescanFlags(args []string, meta prescanMeta) runFlags {
 			continue
 		}
 		if strings.HasPrefix(a, "-") && len(a) > 1 {
-			if !s.inSubcmd && a == "--version" {
+			if s.recordFlag(a) {
 				return runFlags{asJSON: false, color: s.rootColor}
-			}
-			if !applyPrescanJSON(a, &s.seenJSON) {
-				s.recordColor(a)
 			}
 			continue
 		}
-		if !s.inSubcmd && !meta.subcmds[a] {
+		if !s.inSubcmd && !s.enterSubcommand(a) {
 			break
 		}
-		s.inSubcmd = true
 	}
 	color := s.rootColor
 	if s.subColorSet {
 		color = s.subColor
 	}
-	return runFlags{asJSON: s.inSubcmd && s.seenJSON, color: color}
+	return runFlags{asJSON: s.hasJSON && s.seenJSON, color: color}
 }
 
 func attachFlagCapture(cmd *cli.Command, capture func(*cli.Command)) {
@@ -270,6 +295,9 @@ func classifyErrorCode(err error, msg string) string {
 		}
 		return "runtime_error"
 	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timeout"
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		return "not_found"
 	}
@@ -289,12 +317,13 @@ func classifyErrorCode(err error, msg string) string {
 	switch {
 	case strings.Contains(lower, "already exists") || strings.Contains(lower, "refusing") ||
 		strings.Contains(lower, "refuses ") || strings.Contains(lower, "multiple outputs") ||
-		strings.Contains(lower, "overwrite") || strings.Contains(lower, "cannot clean"):
+		strings.Contains(lower, "output would overwrite") || strings.Contains(lower, "targets protected directory") ||
+		strings.Contains(lower, "cannot clean"):
 		return "conflict"
 	case strings.Contains(lower, "write failed") || strings.Contains(lower, "permission denied") ||
 		strings.Contains(lower, "cannot access"):
 		return "io_error"
-	case strings.Contains(lower, "does not exist") || strings.Contains(lower, "not found"):
+	case strings.Contains(lower, "does not exist"):
 		return "not_found"
 	default:
 		return "runtime_error"
@@ -319,6 +348,9 @@ func emitCLIError(stderr io.Writer, flags runFlags, code string, exitCode int, m
 // Run executes supagents with the supplied argv, streams, and version string,
 // returning a POSIX exit code (0 ok, 1 error/drift, 2 usage, 130 SIGINT, 143 SIGTERM).
 func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, version string) int {
+	if len(args) == 0 {
+		args = []string{"supagents"}
+	}
 	var unknownCmd string
 	var flags runFlags
 	capture := func(c *cli.Command) {
@@ -327,13 +359,13 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 		flags.color = colorConfigFrom(c)
 		if c != c.Root() {
-			flags.asJSON = effectiveBool(c, "json")
+			flags.asJSON = c.Bool("json")
 		}
 	}
 
 	root := newRootCommand(stdin, stdout, stderr, version, &unknownCmd)
 	attachFlagCapture(root, capture)
-	flags = prescanFlags(args[1:], collectPrescanMeta(root))
+	flags = prescanFlags(root, args[1:])
 	err := root.Run(ctx, args)
 	if code, ok := signalExitCode(ctx); ok {
 		return code

@@ -84,17 +84,27 @@ func InitSource(opts InitOptions) (InitResult, error) {
 	title := titleCaseStem(stem)
 	content := fmt.Sprintf("---\n%s---\n\n# %s\n\nYou are the specialized %s agent. TODO — describe persona and capabilities.\n", dumped, title, stem)
 	if !opts.DryRun {
-		checkExisting := func(string) error {
-			if !opts.Force {
-				return fmt.Errorf("%s %w. Use --force to overwrite", targetPath, os.ErrExist)
-			}
-			return nil
-		}
-		if _, err := fsutil.AtomicWriteInScope(scopeDir, targetPath, content, opts.Force, checkExisting); err != nil {
+		if err := writeInitFile(scopeDir, targetPath, content, opts.SourceDir != "", opts.Force); err != nil {
 			return InitResult{}, fmt.Errorf("could not initialize %s: %w", targetPath, err)
 		}
 	}
 	return InitResult{Path: targetPath, Targets: selected}, nil
+}
+
+func writeInitFile(scopeDir, targetPath, content string, ensureScope, force bool) error {
+	if ensureScope {
+		if err := ensureDir(scopeDir); err != nil {
+			return err
+		}
+	}
+	var checkExisting func(string) error
+	if !force {
+		checkExisting = func(string) error {
+			return fmt.Errorf("%s %w. Use --force to overwrite", targetPath, os.ErrExist)
+		}
+	}
+	_, err := fsutil.AtomicWriteInScope(scopeDir, targetPath, content, force, checkExisting)
+	return err
 }
 
 func resolveInitDir(scope Scope, cwd, sourceDir string) (absDir, scopeDir string, err error) {
@@ -107,7 +117,7 @@ func resolveInitDir(scope Scope, cwd, sourceDir string) (absDir, scopeDir string
 		if err != nil {
 			return "", "", err
 		}
-		return abs, "", nil
+		return abs, abs, nil
 	}
 	dir, err := SourceRoot(scope, cwd)
 	if err != nil {

@@ -303,6 +303,10 @@ type buildRun struct {
 	planned      []plannedPath
 }
 
+func ensureDir(dir string) error {
+	return os.MkdirAll(dir, 0o777) //nolint:gosec // G301: honor process umask cleanly
+}
+
 func runBuild(opts resolvedOptions, requireExists bool) buildRun {
 	var res BuildResult
 	rawSources, partialPaths, planned, fatal := collectAndPlanPaths(opts, requireExists)
@@ -322,7 +326,7 @@ func runBuild(opts resolvedOptions, requireExists bool) buildRun {
 			res.Written = append(res.Written, plan.OutputPath)
 			continue
 		}
-		if err := os.MkdirAll(plan.confinementRoot, 0o777); err != nil { //nolint:gosec // G301: honor process umask cleanly
+		if err := ensureDir(plan.confinementRoot); err != nil {
 			res.FatalErrors = append(res.FatalErrors, PathError{Path: plan.OutputPath, Message: fmt.Sprintf("write failed: %v", err), Err: err})
 			break
 		}

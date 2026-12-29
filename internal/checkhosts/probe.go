@@ -113,7 +113,7 @@ func Probe(ctx context.Context, examplePath string, out io.Writer) (bool, error)
 	if err != nil {
 		return false, err
 	}
-	exampleText := string(raw)
+	exampleText := strings.ReplaceAll(string(raw), "\r\n", "\n")
 	if !strings.Contains(exampleText, "name: reviewer\n") {
 		return false, errors.New("examples/reviewer.md must contain 'name: reviewer'")
 	}
@@ -168,6 +168,9 @@ func Probe(ctx context.Context, examplePath string, out io.Writer) (bool, error)
 	env := probeEnv(os.Environ(), probeHome)
 	passed := true
 	for _, spec := range hosts {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
 		scope := "project"
 		if spec.Target == "AGY" {
 			scope = "global"

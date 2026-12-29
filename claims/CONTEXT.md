@@ -6,7 +6,7 @@ Supagents maintains shared subagent instructions across AI coding tools by compi
 
 - **Pass-through compiler**: Supagents merges shared frontmatter with per-target overrides and preserves the Markdown body. It does not translate tool names, permissions, or model IDs across harnesses.
 - **No model calls**: Compilation, checking, cleaning, and host discovery probes never contact model APIs.
-- **Runtime enforcement**: Generated instructions describe intent; actual tool and permission enforcement belongs to each host harness.
+- **Runtime enforcement**: Generated instructions describe intent. Actual tool and permission enforcement belongs to each host harness.
 
 ## Safety invariants
 

@@ -684,3 +684,74 @@ func TestUnknownTargetsFailClosedAndInitAcceptsMDSuffix(t *testing.T) {
 		t.Fatal("InitSource(BAD.md) must fail")
 	}
 }
+
+func TestInitForceNonUTF8AndMissingExplicitSourceDir(t *testing.T) {
+	t.Parallel()
+	cwd := t.TempDir()
+	explicitSrc := filepath.Join(cwd, "nested", "custom-sources")
+
+	// Explicit non-existent SourceDir is created and written cleanly.
+	res, err := supagents.InitSource(supagents.InitOptions{
+		Stem:      "reviewer",
+		Scope:     supagents.ScopeProject,
+		CWD:       cwd,
+		SourceDir: explicitSrc,
+		Targets:   []string{"CLAUDE"},
+	})
+	if err != nil || res.Path != filepath.Join(explicitSrc, "reviewer.md") {
+		t.Fatalf("InitSource(new explicit SourceDir) = (%+v, %v)", res, err)
+	}
+
+	// Corrupt/non-UTF-8 regular file passes --force --dry-run and succeeds on real --force.
+	if err := os.WriteFile(res.Path, []byte{0xff, 0xfe, 0x00}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dryRes, err := supagents.InitSource(supagents.InitOptions{
+		Stem:      "reviewer",
+		Scope:     supagents.ScopeProject,
+		CWD:       cwd,
+		SourceDir: explicitSrc,
+		Targets:   []string{"CLAUDE"},
+		Force:     true,
+		DryRun:    true,
+	})
+	if err != nil || dryRes.Path != res.Path {
+		t.Fatalf("InitSource(--force --dry-run on non-UTF-8) = (%+v, %v)", dryRes, err)
+	}
+	realRes, err := supagents.InitSource(supagents.InitOptions{
+		Stem:      "reviewer",
+		Scope:     supagents.ScopeProject,
+		CWD:       cwd,
+		SourceDir: explicitSrc,
+		Targets:   []string{"CLAUDE"},
+		Force:     true,
+	})
+	if err != nil || realRes.Path != res.Path {
+		t.Fatalf("InitSource(--force on non-UTF-8) = (%+v, %v)", realRes, err)
+	}
+	got, err := os.ReadFile(res.Path)
+	if err != nil || !strings.Contains(string(got), "name: reviewer") {
+		t.Fatalf("InitSource(--force) did not overwrite non-UTF-8 file: (%q, %v)", got, err)
+	}
+}
+
+func TestOutputParentRegularFileFailsPreflight(t *testing.T) {
+	t.Parallel()
+	cwd := t.TempDir()
+	writeSrc(t, filepath.Join(cwd, ".agents", "supagents"), "agent.md", "---\nname: agent\nAGY: {}\nCLAUDE: {}\n---\nBody.\n")
+	if err := os.WriteFile(filepath.Join(cwd, ".claude"), []byte("not a dir\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	dryRes, err := supagents.Build(supagents.BuildOptions{Scope: supagents.ScopeProject, CWD: cwd, DryRun: true})
+	if err != nil || (dryRes.ErrorCount() == 0 && len(dryRes.FatalErrors) == 0) {
+		t.Fatalf("Build --dry-run must fail when .claude is a regular file: err=%v res=%+v", err, dryRes)
+	}
+	built, err := supagents.Build(supagents.BuildOptions{Scope: supagents.ScopeProject, CWD: cwd})
+	if err != nil || (built.ErrorCount() == 0 && len(built.FatalErrors) == 0) || len(built.Written) != 0 {
+		t.Fatalf("Build must fail preflight without writing sibling AGY: err=%v res=%+v", err, built)
+	}
+	if _, err := os.Stat(filepath.Join(cwd, ".agents", "agents", "agent.md")); !os.IsNotExist(err) {
+		t.Fatalf("sibling AGY output was written despite broken .claude parent")
+	}
+}

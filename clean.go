@@ -146,6 +146,7 @@ func scanOrphans(rawSources []*sources.Source, partialPaths []string, planned []
 }
 
 func handleDirOpenErr(outDir string, err error) *PathError {
+	err = fsutil.WrapNotDirErr(err)
 	if errors.Is(err, os.ErrNotExist) {
 		if isLink, _ := fsutil.IsSymlink(outDir); isLink {
 			return &PathError{Path: outDir, Message: err.Error(), Err: err}

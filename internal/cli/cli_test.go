@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/fmind/supagents/v5/internal/cli"
@@ -1033,9 +1034,6 @@ func TestErrorClassificationInNotFoundDirectories(t *testing.T) { //nolint:paral
 		t.Fatal(err)
 	}
 
-	if runtime.GOOS == "windows" {
-		return
-	}
 	// Broken symlink .agents on init classifies as conflict.
 	if err := os.Symlink(filepath.Join(notFoundDir, "missing-target"), filepath.Join(notFoundDir, ".agents")); err != nil {
 		t.Fatal(err)
@@ -1090,4 +1088,81 @@ func TestErrorClassificationInNotFoundDirectories(t *testing.T) { //nolint:paral
 	}
 	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
 	assertCode("io_error", "build", "--project", "--source-dir", nested, "--json")
+}
+
+func TestEmptyArgsPrescanTimeoutAndNonDirOutputJSON(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "not found")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+
+	// Nil and empty argv must not panic and must exit 2.
+	for _, argv := range [][]string{nil, {}} {
+		var out, errBuf bytes.Buffer
+		if code := cli.Run(t.Context(), argv, strings.NewReader(""), &out, &errBuf, "5.0.0"); code != 2 || out.Len() != 0 {
+			t.Fatalf("Run(%v) = (code=%d, out=%q, err=%q), want exit 2", argv, code, out.String(), errBuf.String())
+		}
+	}
+
+	// Root-level --json and --version=true must not activate JSON error envelopes.
+	for _, args := range [][]string{
+		{"--json", "build", "--unknown-flag"},
+		{"--version=true", "build", "--json"},
+		{"--version=1", "build", "--json"},
+	} {
+		code, out, errOut := runInDir(t, dir, args...)
+		if code != 2 || out != "" || !strings.HasPrefix(errOut, "supagents: ") {
+			t.Fatalf("%v got (code=%d, out=%q, err=%q), want plain exit 2", args, code, out, errOut)
+		}
+	}
+
+	// Expired deadline context maps to JSON error_code "timeout".
+	ctxTimeout, cancel := context.WithDeadline(t.Context(), time.Time{})
+	defer cancel()
+	var tOut, tErr bytes.Buffer
+	tCode := cli.Run(ctxTimeout, []string{"supagents", "list", "--project", "--json"}, strings.NewReader(""), &tOut, &tErr, "5.0.0")
+	var tEnv struct {
+		ErrorCode string `json:"error_code"`
+	}
+	if err := json.Unmarshal(tErr.Bytes(), &tEnv); tCode != 1 || tOut.Len() != 0 || err != nil || tEnv.ErrorCode != "timeout" {
+		t.Fatalf("DeadlineExceeded got (code=%d, out=%q, err=%v, raw=%q), want timeout", tCode, tOut.String(), err, tErr.String())
+	}
+
+	// Scope-escape error in a "not found" directory must not be misclassified as not_found.
+	srcDir := filepath.Join(dir, ".agents", "supagents")
+	if err := os.MkdirAll(srcDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	srcPath := filepath.Join(srcDir, "agent.md")
+	if err := os.WriteFile(srcPath, []byte("---\nname: agent\nCLAUDE:\n  OUTPUT: ../../../outside.md\n---\nBody.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := runInDir(t, dir, "list", "--project", "--json")
+	var listEnv struct {
+		ErrorCode string `json:"error_code"`
+	}
+	if err := json.Unmarshal([]byte(errOut), &listEnv); code != 1 || out != "" || err != nil || listEnv.ErrorCode != "runtime_error" {
+		t.Fatalf("list scope-escape in 'not found' dir got (code=%d, out=%q, err=%v, raw=%q), want runtime_error", code, out, err, errOut)
+	}
+
+	// Regular file at .claude/agents must classify as conflict under check/clean --json.
+	if err := os.WriteFile(srcPath, []byte("---\nname: agent\nAGY: {}\n---\nBody.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".claude", "agents"), []byte("not a dir\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, sub := range []string{"check", "clean"} {
+		c, o, e := runInDir(t, dir, sub, "--project", "--json")
+		var env struct {
+			ErrorCode string `json:"error_code"`
+		}
+		if err := json.Unmarshal([]byte(e), &env); c != 1 || o != "" || err != nil || env.ErrorCode != "conflict" {
+			t.Fatalf("%s with regular-file .claude/agents got (code=%d, out=%q, err=%v, raw=%q), want conflict", sub, c, o, err, e)
+		}
+	}
 }

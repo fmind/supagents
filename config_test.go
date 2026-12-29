@@ -188,6 +188,27 @@ func TestLoadConfigDefaultBrokenSymlink(t *testing.T) {
 	}
 }
 
+func TestUserConfigPathIgnoresRelativeXDGConfigHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", ".relative-config")
+
+	got, err := supagents.UserConfigPath()
+	want := filepath.Join(home, ".config", "supagents", "config.yaml")
+	if err != nil || got != want {
+		t.Fatalf("UserConfigPath(relative XDG) = (%q, %v), want (%q, nil)", got, err, want)
+	}
+
+	absXDG := filepath.Join(home, "custom-xdg")
+	t.Setenv("XDG_CONFIG_HOME", absXDG)
+	gotAbs, err := supagents.UserConfigPath()
+	wantAbs := filepath.Join(absXDG, "supagents", "config.yaml")
+	if err != nil || gotAbs != wantAbs {
+		t.Fatalf("UserConfigPath(abs XDG) = (%q, %v), want (%q, nil)", gotAbs, err, wantAbs)
+	}
+}
+
 func TestDetectScope(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
