@@ -101,7 +101,7 @@
     "total": 3
   },
   "description": "Ownership markers, symlink and scope confinement, YAML alias rejection, and global cleanup consent.",
-  "schema_version": 1,
+  "schema_version": 2,
   "slug": "security",
   "title": "Safety & Confinement"
 }

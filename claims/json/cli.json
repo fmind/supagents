@@ -62,7 +62,7 @@
     "total": 2
   },
   "description": "Help, version, exit codes, JSON envelopes, environment overrides, and color controls.",
-  "schema_version": 1,
+  "schema_version": 2,
   "slug": "cli",
   "title": "CLI Contract"
 }
