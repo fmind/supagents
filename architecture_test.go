@@ -72,9 +72,8 @@ func TestPackageImportDAG(t *testing.T) {
 	t.Parallel()
 	var violations []string
 	walkSupagentsProdGo(t, parser.ImportsOnly, func(relPath, relDir string, file *ast.File) {
-		isStandaloneTool := relDir == "internal/covcheck"
 		srcLayer, ok := classifySupagentsLayer(relDir)
-		if !isStandaloneTool && !ok {
+		if !ok {
 			violations = append(violations, relPath+": unclassified package "+relDir)
 			return
 		}
@@ -91,14 +90,6 @@ func TestPackageImportDAG(t *testing.T) {
 			case strings.HasPrefix(raw, archModulePath+"/"):
 				dstRel = strings.TrimPrefix(raw, archModulePath+"/")
 			default:
-				continue
-			}
-			if isStandaloneTool {
-				violations = append(violations, relPath+": standalone tool must not import module package "+dstRel)
-				continue
-			}
-			if dstRel == "internal/covcheck" {
-				violations = append(violations, relPath+": production package must not import internal/covcheck")
 				continue
 			}
 			dstLayer, ok := classifySupagentsLayer(dstRel)
@@ -125,7 +116,7 @@ func TestNoOSExitOrInitInLibrary(t *testing.T) {
 				violations = append(violations, relPath+": forbidden func init()")
 			}
 		}
-		if relDir == "cmd/supagents" || relDir == "internal/covcheck" {
+		if relDir == "cmd/supagents" {
 			return
 		}
 		osAliases := map[string]bool{}

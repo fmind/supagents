@@ -177,16 +177,15 @@ repos:
 
 ## Development
 
-| Task                | Purpose                                                               |
-| :------------------ | :-------------------------------------------------------------------- |
-| `mise run install`  | Download Go modules and install Git hooks                             |
-| `mise run format`   | Format Go sources, docs, and config files                             |
-| `mise run claims`   | Regenerate living specs under `claims/`                               |
-| `mise run test`     | Run offline tests with `-race` and verify `claims/` drift             |
-| `mise run coverage` | Run merged unit and `GOCOVERDIR` coverage floors (80% total, 70% pkg) |
-| `mise run all`      | Check, single-pass test/claims/coverage, and `CGO_ENABLED=0` build    |
-| `mise run hosts`    | Probe installed host CLIs with zero model calls                       |
-| `mise run vuln`     | Online vulnerability scan via `govulncheck`                           |
+| Task               | Purpose                                                            |
+| :----------------- | :----------------------------------------------------------------- |
+| `mise run install` | Download Go modules and install Git hooks                          |
+| `mise run format`  | Format Go sources, docs, and config files                          |
+| `mise run claims`  | Regenerate living specs under `claims/`                            |
+| `mise run test`    | Run offline tests with `-race -cover` and verify `claims/` drift   |
+| `mise run all`     | Check, single-pass test/claims/coverage, and `CGO_ENABLED=0` build |
+| `mise run hosts`   | Probe installed host CLIs with zero model calls                    |
+| `mise run vuln`    | Online vulnerability scan via `govulncheck`                        |
 
 ## Security
 

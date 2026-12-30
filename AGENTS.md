@@ -17,7 +17,6 @@ Generated living specs under `claims/` are committed contracts verified by `mise
 - **Install**: `mise run install`
 - **Format**: `mise run format`
 - **Test**: `mise run test`
-- **Coverage gate**: `mise run coverage` (unit and black-box `GOCOVERDIR` tests, `claims/` drift, and coverage floors)
 - **Focused test**: `TZ=UTC go test -race -count=1 -run TestName ./...`
 - **Regenerate claims**: `mise run claims`
 - **Full gate**: `mise run all`
