@@ -36,12 +36,16 @@
       "id": "COMP-ALL",
       "id_explicit": true,
       "qualname": "TestClaimInitBuildCheckCleanAllTargets",
+      "requires": [
+        "ARCH-BOUNDARIES",
+        "SEC-OWNER"
+      ],
       "section": null,
       "source": {
         "path": "claim_compile_test.go"
       },
       "status": "implemented",
-      "summary": "Scaffolding without --target emits valid configurations for every bundled harness, including Codex and Vibe TOML, and passes strict check with zero drift.",
+      "summary": "Scaffolding without `--target` emits valid configurations for every bundled harness, including Codex and Vibe TOML, and passes strict check with zero drift.",
       "tags": [
         "compile",
         "targets"
@@ -62,17 +66,21 @@
       "id": "COMP-CFG",
       "id_explicit": true,
       "qualname": "TestClaimCustomConfigAndChezmoiLayout",
+      "requires": [
+        "COMP-ALL",
+        "SEC-SCOPE"
+      ],
       "section": null,
       "source": {
         "path": "claim_compile_test.go"
       },
       "status": "implemented",
-      "summary": "Supports chezmoi-style source and output directories via --config and --source-dir.",
+      "summary": "Supports chezmoi-style source and output directories via `--config` and `--source-dir` without touching default paths.",
       "tags": [
         "chezmoi",
         "config"
       ],
-      "title": "Custom config and --source-dir redirect outputs without touching defaults"
+      "title": "Custom config and source directory redirect outputs cleanly"
     },
     {
       "cases": [
@@ -88,12 +96,15 @@
       "id": "COMP-DRIFT",
       "id_explicit": true,
       "qualname": "TestClaimCheckDetectsDriftAndDiff",
+      "requires": [
+        "COMP-ALL"
+      ],
       "section": null,
       "source": {
         "path": "claim_compile_test.go"
       },
       "status": "implemented",
-      "summary": "Running check --strict --diff fails with exit 1 and prints unified diffs while leaving disk untouched.",
+      "summary": "Running `check --strict --diff` fails with exit 1 and prints unified diffs while leaving disk untouched.",
       "tags": [
         "check",
         "diff"
@@ -109,7 +120,7 @@
     "total": 3
   },
   "description": "End-to-end scaffolding, compilation, drift checking, listing, and cleanup across all bundled targets.",
-  "schema_version": 2,
+  "schema_version": 5,
   "slug": "compile",
   "title": "Compilation & Lifecycle"
 }

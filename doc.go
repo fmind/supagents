@@ -1,9 +1,9 @@
 // Package supagents compiles shared Markdown subagent sources and _*.md partials
 // into native configurations across supported coding harnesses.
 //
-// Primary entry points are [LoadConfig], [DetectScope], [Build], [Check],
-// [PlanClean], [CleanPlan.Unlink], [InitSource], and [List].
-// All I/O entry points accept a [context.Context] first, honor optional
-// [Options.CWD] and [Options.HomeDir] overrides, and return concrete results
-// with [BuildResult.OK], [CheckResult.OK], [ListResult.OK], and [BuildResult.Diff].
+// Use [Compile] for pure in-memory compilation over any [io/fs.FS], or configure
+// a [Workspace] for confined filesystem operations via [Workspace.Build],
+// [Workspace.Check], [Workspace.List], [Workspace.PlanClean], and [Workspace.Init].
+// All filesystem entry points accept a [context.Context] first and return concrete
+// results embedding [Report] with [Report.OK] and [Report.Diff].
 package supagents

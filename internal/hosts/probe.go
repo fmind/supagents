@@ -16,9 +16,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	supagents "github.com/fmind/supagents/v6"
-	"github.com/fmind/supagents/v6/internal/fsutil"
-	"github.com/fmind/supagents/v6/internal/targets"
+	supagents "github.com/fmind/supagents/v7"
+	"github.com/fmind/supagents/v7/internal/fsutil"
+	"github.com/fmind/supagents/v7/internal/targets"
 )
 
 var allowedEnvKeys = map[string]bool{
@@ -112,12 +112,11 @@ func Probe(ctx context.Context, examplePath string, out io.Writer) (bool, error)
 		return false, err
 	}
 
-	built, err := supagents.Build(ctx, supagents.BuildOptions{
+	built, err := (supagents.Workspace{
 		Scope:  supagents.ScopeProject,
 		Config: supagents.DefaultConfig(),
 		CWD:    project,
-		Strict: true,
-	})
+	}).Build(ctx, supagents.BuildOptions{Strict: true})
 	if err != nil {
 		return false, err
 	}
@@ -130,15 +129,14 @@ func Probe(ctx context.Context, examplePath string, out io.Writer) (bool, error)
 	if err := os.MkdirAll(probeHome, 0o700); err != nil {
 		return false, err
 	}
-	globalBuild, err := supagents.Build(ctx, supagents.BuildOptions{
+	globalBuild, err := (supagents.Workspace{
 		Scope:     supagents.ScopeGlobal,
 		Config:    supagents.DefaultConfig(),
 		CWD:       project,
 		HomeDir:   probeHome,
 		SourceDir: srcDir,
 		Targets:   []string{"AGY"},
-		Strict:    true,
-	})
+	}).Build(ctx, supagents.BuildOptions{Strict: true})
 	if err != nil {
 		return false, err
 	}

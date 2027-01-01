@@ -11,7 +11,6 @@ import (
 )
 
 var modCompile = claims.Module{
-	Slug:        "compile",
 	Title:       "Compilation & Lifecycle",
 	Description: "End-to-end scaffolding, compilation, drift checking, listing, and cleanup across all bundled targets.",
 }
@@ -21,8 +20,9 @@ func TestClaimInitBuildCheckCleanAllTargets(t *testing.T) {
 	modCompile.Test(t, claims.Spec{
 		ID:          "COMP-ALL",
 		Title:       "Default init scaffolds all bundled targets and compiles cleanly",
-		Description: "Scaffolding without --target emits valid configurations for every bundled harness, including Codex and Vibe TOML, and passes strict check with zero drift.",
+		Description: "Scaffolding without `--target` emits valid configurations for every bundled harness, including Codex and Vibe TOML, and passes strict check with zero drift.",
 		Tags:        []string{"compile", "targets"},
+		Requires:    []string{"ARCH-BOUNDARIES", "SEC-OWNER"},
 	}, func(c *claims.C) {
 		dir := c.TempDir()
 
@@ -91,8 +91,9 @@ func TestClaimCheckDetectsDriftAndDiff(t *testing.T) {
 	modCompile.Test(t, claims.Spec{
 		ID:          "COMP-DRIFT",
 		Title:       "Check detects missing, modified, and obsolete outputs without writing",
-		Description: "Running check --strict --diff fails with exit 1 and prints unified diffs while leaving disk untouched.",
+		Description: "Running `check --strict --diff` fails with exit 1 and prints unified diffs while leaving disk untouched.",
 		Tags:        []string{"check", "diff"},
+		Requires:    []string{"COMP-ALL"},
 	}, func(c *claims.C) {
 		dir := c.TempDir()
 		writeClaimFile(c, filepath.Join(dir, ".agents", "supagents", "agent.md"),
@@ -136,9 +137,10 @@ func TestClaimCustomConfigAndChezmoiLayout(t *testing.T) {
 	t.Parallel()
 	modCompile.Test(t, claims.Spec{
 		ID:          "COMP-CFG",
-		Title:       "Custom config and --source-dir redirect outputs without touching defaults",
-		Description: "Supports chezmoi-style source and output directories via --config and --source-dir.",
+		Title:       "Custom config and source directory redirect outputs cleanly",
+		Description: "Supports chezmoi-style source and output directories via `--config` and `--source-dir` without touching default paths.",
 		Tags:        []string{"config", "chezmoi"},
+		Requires:    []string{"COMP-ALL", "SEC-SCOPE"},
 	}, func(c *claims.C) {
 		dir := c.TempDir()
 		cfg := filepath.Join(dir, "supagents.yaml")

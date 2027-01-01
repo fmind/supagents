@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fmind/supagents/v6/internal/cli"
+	"github.com/fmind/supagents/v7/internal/cli"
 )
 
 var (

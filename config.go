@@ -12,9 +12,9 @@ import (
 
 	"go.yaml.in/yaml/v4"
 
-	"github.com/fmind/supagents/v6/internal/frontmatter"
-	"github.com/fmind/supagents/v6/internal/fsutil"
-	"github.com/fmind/supagents/v6/internal/targets"
+	"github.com/fmind/supagents/v7/internal/frontmatter"
+	"github.com/fmind/supagents/v7/internal/fsutil"
+	"github.com/fmind/supagents/v7/internal/targets"
 )
 
 // Scope selects whether outputs target the current project or the user's home.
@@ -76,7 +76,7 @@ func (e *ConfigError) Unwrap() error { return e.Err }
 
 // TargetConfig describes one harness target's output directories, format, and required fields.
 // Paths are stored as written (tildes preserved) and expanded at use time so
-// $HOME and Options.HomeDir overrides stay effective.
+// $HOME and Workspace.HomeDir overrides stay effective.
 type TargetConfig struct {
 	GlobalPath     string
 	ProjectPath    string
@@ -202,8 +202,7 @@ func (tc TargetConfig) withDefaults() TargetConfig {
 	return tc
 }
 
-// DefaultTargets returns a fresh copy of the 13 bundled target definitions.
-func DefaultTargets() map[string]TargetConfig {
+func defaultTargets() map[string]TargetConfig {
 	out := make(map[string]TargetConfig, len(targets.Bundled))
 	for _, spec := range targets.Bundled {
 		out[spec.Name] = TargetConfig{
@@ -231,7 +230,7 @@ func NewConfig(targetMap map[string]TargetConfig) (*Config, error) {
 }
 
 func buildConfig(targetMap map[string]TargetConfig, explicitProject map[string]bool) (*Config, error) {
-	defaults := DefaultTargets()
+	defaults := defaultTargets()
 	norm := make(map[string]TargetConfig, len(targetMap))
 	explicit := make(map[string]bool, len(explicitProject))
 	for k, v := range explicitProject {
@@ -260,7 +259,7 @@ func buildConfig(targetMap map[string]TargetConfig, explicitProject map[string]b
 
 // DefaultConfig returns the bundled 13-target Config.
 func DefaultConfig() *Config {
-	return &Config{targets: DefaultTargets(), explicitProject: map[string]bool{}}
+	return &Config{targets: defaultTargets(), explicitProject: map[string]bool{}}
 }
 
 // Target returns a defensive copy of the configuration for name (case-insensitive).
@@ -340,7 +339,7 @@ func UserConfigPath() (string, error) {
 	return filepath.Join(expanded, "supagents", "config.yaml"), nil
 }
 
-// LoadConfig returns DefaultTargets overlaid with user YAML config if present.
+// LoadConfig returns DefaultConfig overlaid with user YAML config if present.
 // Explicit missing paths and broken/non-regular default config paths fail closed.
 func LoadConfig(path string) (*Config, error) {
 	explicit := path != ""
@@ -411,7 +410,7 @@ func parseConfigYAML(resolved, content string) (*Config, error) {
 }
 
 func mergeConfigNode(root *yaml.Node) (*Config, error) {
-	merged := DefaultTargets()
+	merged := defaultTargets()
 	explicitProject := make(map[string]bool)
 	var targetsNode *yaml.Node
 
@@ -595,8 +594,7 @@ func scopeRootDir(scope Scope, cwd, homeDir string) (string, error) {
 	return os.UserHomeDir()
 }
 
-// SourceRoot returns the default source directory for scope using cwd and optional homeDir.
-func SourceRoot(scope Scope, cwd, homeDir string) (string, error) {
+func sourceRoot(scope Scope, cwd, homeDir string) (string, error) {
 	if err := validateScope(scope); err != nil {
 		return "", err
 	}

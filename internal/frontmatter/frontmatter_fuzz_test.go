@@ -7,7 +7,7 @@ import (
 
 	"go.yaml.in/yaml/v4"
 
-	"github.com/fmind/supagents/v6/internal/frontmatter"
+	"github.com/fmind/supagents/v7/internal/frontmatter"
 )
 
 func isLowerKey(s string) bool {

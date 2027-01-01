@@ -13,10 +13,10 @@ import (
 
 	"go.yaml.in/yaml/v4"
 
-	"github.com/fmind/supagents/v6/internal/frontmatter"
-	"github.com/fmind/supagents/v6/internal/fsutil"
-	"github.com/fmind/supagents/v6/internal/render"
-	"github.com/fmind/supagents/v6/internal/sources"
+	"github.com/fmind/supagents/v7/internal/frontmatter"
+	"github.com/fmind/supagents/v7/internal/fsutil"
+	"github.com/fmind/supagents/v7/internal/render"
+	"github.com/fmind/supagents/v7/internal/sources"
 )
 
 var sensitiveOutputParts = map[string]bool{
@@ -350,7 +350,7 @@ func collectAndPlanPaths(ctx context.Context, opts resolvedOptions, requireExist
 	if explicit {
 		srcRoot = opts.sourceDir
 	} else {
-		srcRoot, err = SourceRoot(opts.scope, opts.cwd, opts.homeDir)
+		srcRoot, err = sourceRoot(opts.scope, opts.cwd, opts.homeDir)
 		if err != nil {
 			return nil, nil, nil, nil, PathError{Path: opts.cwd, Message: err.Error(), Err: err}
 		}

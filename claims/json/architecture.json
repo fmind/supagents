@@ -1,0 +1,122 @@
+{
+  "claims": [
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [],
+          "status": "implemented",
+          "steps": [
+            {
+              "children": [
+                {
+                  "status": "passed",
+                  "title": "discover: CLI"
+                },
+                {
+                  "status": "passed",
+                  "title": "accept: prints version cleanly without disk writes"
+                },
+                {
+                  "status": "passed",
+                  "title": "reject: unknown command exits with usage code 2"
+                }
+              ],
+              "status": "passed",
+              "title": "boundary: CLI"
+            },
+            {
+              "children": [
+                {
+                  "status": "passed",
+                  "title": "accept: compiles sources and partials purely in memory"
+                },
+                {
+                  "status": "passed",
+                  "title": "reject: rejects unknown target filter"
+                }
+              ],
+              "status": "passed",
+              "title": "boundary: Go SDK"
+            },
+            {
+              "children": [
+                {
+                  "status": "passed",
+                  "title": "accept: writes and checks confined outputs atomically"
+                },
+                {
+                  "status": "passed",
+                  "title": "reject: refuses unowned file overwrite"
+                }
+              ],
+              "status": "passed",
+              "title": "boundary: Workspace Storage"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "ARCH-BOUNDARIES",
+      "id_explicit": true,
+      "qualname": "TestClaimSystemBoundaries",
+      "requires": [
+        "ARCH-LAYERS"
+      ],
+      "section": null,
+      "source": {
+        "path": "claim_architecture_test.go"
+      },
+      "status": "implemented",
+      "summary": "Inbound CLI and Go SDK surfaces and confined `os.Root` workspace storage are verified through live accept and reject proofs.",
+      "tags": [
+        "architecture",
+        "cli",
+        "sdk"
+      ],
+      "title": "CLI, Go SDK, and storage boundaries enforce contracts"
+    },
+    {
+      "cases": [
+        {
+          "params": {},
+          "reason": null,
+          "records": [],
+          "status": "implemented",
+          "steps": [
+            {
+              "status": "passed",
+              "title": "packages: Package Architecture"
+            }
+          ]
+        }
+      ],
+      "declared_status": "implemented",
+      "id": "ARCH-LAYERS",
+      "id_explicit": true,
+      "qualname": "TestClaimPackageLayers",
+      "section": null,
+      "source": {
+        "path": "claim_architecture_test.go"
+      },
+      "status": "implemented",
+      "summary": "All production packages stay acyclic from `cmd/supagents` down to `internal/frontmatter` and `internal/fsutil`, keeping the root SDK and core internals transitively free of `os/exec` and `net/http`.",
+      "tags": [
+        "architecture"
+      ],
+      "title": "Packages follow a one-way offline layer DAG"
+    }
+  ],
+  "counts": {
+    "broken": 0,
+    "implemented": 2,
+    "skipped": 0,
+    "todo": 0,
+    "total": 2
+  },
+  "description": "System boundaries, offline package layers, and confined workspace storage.",
+  "schema_version": 5,
+  "slug": "architecture",
+  "title": "Architecture"
+}

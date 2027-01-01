@@ -10,10 +10,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/fmind/supagents/v6/internal/frontmatter"
-	"github.com/fmind/supagents/v6/internal/fsutil"
-	"github.com/fmind/supagents/v6/internal/sources"
-	"github.com/fmind/supagents/v6/internal/targets"
+	"github.com/fmind/supagents/v7/internal/frontmatter"
+	"github.com/fmind/supagents/v7/internal/fsutil"
+	"github.com/fmind/supagents/v7/internal/sources"
+	"github.com/fmind/supagents/v7/internal/targets"
 )
 
 // InitResult summarizes a created or previewed source file.
@@ -22,18 +22,10 @@ type InitResult struct {
 	Targets []string
 }
 
-// InitOptions configures InitSource.
-// Empty or nil Targets scaffolds all configured targets.
-// Relative SourceDir values resolve against CWD and require an explicit Scope.
+// InitOptions configures [Workspace.Init].
 type InitOptions struct {
-	Scope     Scope
-	Config    *Config
-	CWD       string
-	HomeDir   string
-	Targets   []string
-	SourceDir string
-	Force     bool
-	DryRun    bool
+	Force  bool
+	DryRun bool
 }
 
 // ValidateSourceName strips an optional trailing .md suffix and validates the source stem.
@@ -45,20 +37,13 @@ func ValidateSourceName(name string) (string, error) {
 	return stem, nil
 }
 
-// InitSource validates and scaffolds a new source Markdown file named name.
-func InitSource(ctx context.Context, name string, opts InitOptions) (InitResult, error) {
+// Init validates and scaffolds a new source Markdown file named name.
+func (w Workspace) Init(ctx context.Context, name string, opts InitOptions) (InitResult, error) {
 	stem, err := ValidateSourceName(name)
 	if err != nil {
 		return InitResult{}, err
 	}
-	resolved, err := resolveOpts(ctx, Options{
-		Scope:     opts.Scope,
-		Config:    opts.Config,
-		CWD:       opts.CWD,
-		HomeDir:   opts.HomeDir,
-		Targets:   opts.Targets,
-		SourceDir: opts.SourceDir,
-	}, opts.DryRun, false)
+	resolved, err := resolveOpts(ctx, w, opts.DryRun, false)
 	if err != nil {
 		return InitResult{}, err
 	}
@@ -128,7 +113,7 @@ func resolveInitDir(opts resolvedOptions) (absDir, scopeDir string, err error) {
 		}
 		return abs, abs, nil
 	}
-	dir, err := SourceRoot(opts.scope, opts.cwd, opts.homeDir)
+	dir, err := sourceRoot(opts.scope, opts.cwd, opts.homeDir)
 	if err != nil {
 		return "", "", err
 	}

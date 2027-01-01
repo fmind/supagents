@@ -23,6 +23,9 @@
       "id": "SEC-ALIAS",
       "id_explicit": true,
       "qualname": "TestClaimRejectsYAMLAliasesAndRequiresGlobalCleanConsent",
+      "requires": [
+        "ARCH-BOUNDARIES"
+      ],
       "section": null,
       "source": {
         "path": "claim_security_test.go"
@@ -49,6 +52,9 @@
       "id": "SEC-OWNER",
       "id_explicit": true,
       "qualname": "TestClaimRefusesUnownedOverwrite",
+      "requires": [
+        "ARCH-BOUNDARIES"
+      ],
       "section": null,
       "source": {
         "path": "claim_security_test.go"
@@ -59,7 +65,7 @@
         "ownership",
         "security"
       ],
-      "title": "Build refuses to overwrite handwritten files before writing any target"
+      "title": "Build refuses handwritten overwrites before writing any target"
     },
     {
       "cases": [
@@ -80,17 +86,20 @@
       "id": "SEC-SCOPE",
       "id_explicit": true,
       "qualname": "TestClaimRejectsSymlinkOutputDirEscapingScope",
+      "requires": [
+        "ARCH-BOUNDARIES"
+      ],
       "section": null,
       "source": {
         "path": "claim_security_test.go"
       },
       "status": "implemented",
-      "summary": "Default project output directories that traverse a symlink escaping project scope abort build, check, and clean.",
+      "summary": "Default project output directories that traverse a symlink escaping project scope abort `build`, `check`, and `clean`.",
       "tags": [
         "security",
         "symlinks"
       ],
-      "title": "Symlinked output directory escaping scope fails closed across commands"
+      "title": "Symlinked output directory escaping scope fails closed everywhere"
     }
   ],
   "counts": {
@@ -101,7 +110,7 @@
     "total": 3
   },
   "description": "Ownership markers, symlink and scope confinement, YAML alias rejection, and global cleanup consent.",
-  "schema_version": 2,
+  "schema_version": 5,
   "slug": "security",
   "title": "Safety & Confinement"
 }

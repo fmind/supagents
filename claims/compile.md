@@ -8,15 +8,38 @@ End-to-end scaffolding, compilation, drift checking, listing, and cleanup across
 
 ## Overview
 
-| Status        | ID                                                                                              | Title                                                                     | Source                                              |
-| ------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- | --------------------------------------------------- |
-| [implemented] | [COMP-ALL](#comp-all-default-init-scaffolds-all-bundled-targets-and-compiles-cleanly)           | Default init scaffolds all bundled targets and compiles cleanly           | [`claim_compile_test.go`](../claim_compile_test.go) |
-| [implemented] | [COMP-CFG](#comp-cfg-custom-config-and---source-dir-redirect-outputs-without-touching-defaults) | Custom config and --source-dir redirect outputs without touching defaults | [`claim_compile_test.go`](../claim_compile_test.go) |
-| [implemented] | [COMP-DRIFT](#comp-drift-check-detects-missing-modified-and-obsolete-outputs-without-writing)   | Check detects missing, modified, and obsolete outputs without writing     | [`claim_compile_test.go`](../claim_compile_test.go) |
+| Status        | ID                                                                                            | Title                                                                 | Source                                                                                         |
+| ------------- | --------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| [implemented] | [COMP-ALL](#comp-all-default-init-scaffolds-all-bundled-targets-and-compiles-cleanly)         | Default init scaffolds all bundled targets and compiles cleanly       | [`claim_compile_test.go`](../claim_compile_test.go) (`TestClaimInitBuildCheckCleanAllTargets`) |
+| [implemented] | [COMP-CFG](#comp-cfg-custom-config-and-source-directory-redirect-outputs-cleanly)             | Custom config and source directory redirect outputs cleanly           | [`claim_compile_test.go`](../claim_compile_test.go) (`TestClaimCustomConfigAndChezmoiLayout`)  |
+| [implemented] | [COMP-DRIFT](#comp-drift-check-detects-missing-modified-and-obsolete-outputs-without-writing) | Check detects missing, modified, and obsolete outputs without writing | [`claim_compile_test.go`](../claim_compile_test.go) (`TestClaimCheckDetectsDriftAndDiff`)      |
+
+## Dependencies
+
+```mermaid
+flowchart LR
+  accTitle: Compilation and Lifecycle Dependencies
+  accDescr: Local claim dependencies and direct external prerequisites.
+  COMP_ALL["COMP-ALL"]
+  COMP_CFG["COMP-CFG"]
+  COMP_DRIFT["COMP-DRIFT"]
+  subgraph ext_architecture["Architecture"]
+    ARCH_BOUNDARIES(["ARCH-BOUNDARIES"])
+  end
+  subgraph ext_security["Safety and Confinement"]
+    SEC_OWNER(["SEC-OWNER"])
+    SEC_SCOPE(["SEC-SCOPE"])
+  end
+  COMP_CFG --> COMP_ALL
+  COMP_DRIFT --> COMP_ALL
+  COMP_ALL -.-> ARCH_BOUNDARIES
+  COMP_ALL -.-> SEC_OWNER
+  COMP_CFG -.-> SEC_SCOPE
+```
 
 ## COMP-ALL: Default init scaffolds all bundled targets and compiles cleanly
 
-Scaffolding without --target emits valid configurations for every bundled harness, including Codex and Vibe TOML, and passes strict check with zero drift.
+Scaffolding without `--target` emits valid configurations for every bundled harness, including Codex and Vibe TOML, and passes strict check with zero drift.
 
 Steps:
 
@@ -29,16 +52,31 @@ Records:
 
 - `targets`: `13`
 
-Status: [implemented] | Source: [`claim_compile_test.go`](../claim_compile_test.go) | Tags: `compile` `targets`
+Metadata:
 
-## COMP-CFG: Custom config and --source-dir redirect outputs without touching defaults
+- Status: [implemented]
+- Source: [`claim_compile_test.go`](../claim_compile_test.go) (`TestClaimInitBuildCheckCleanAllTargets`)
+- Requires: [ARCH-BOUNDARIES](architecture.md#arch-boundaries-cli-go-sdk-and-storage-boundaries-enforce-contracts), [SEC-OWNER](security.md#sec-owner-build-refuses-handwritten-overwrites-before-writing-any-target)
+- Tags: `compile` `targets`
 
-Supports chezmoi-style source and output directories via --config and --source-dir.
+## COMP-CFG: Custom config and source directory redirect outputs cleanly
 
-Status: [implemented] | Source: [`claim_compile_test.go`](../claim_compile_test.go) | Tags: `chezmoi` `config`
+Supports chezmoi-style source and output directories via `--config` and `--source-dir` without touching default paths.
+
+Metadata:
+
+- Status: [implemented]
+- Source: [`claim_compile_test.go`](../claim_compile_test.go) (`TestClaimCustomConfigAndChezmoiLayout`)
+- Requires: [COMP-ALL](#comp-all-default-init-scaffolds-all-bundled-targets-and-compiles-cleanly), [SEC-SCOPE](security.md#sec-scope-symlinked-output-directory-escaping-scope-fails-closed-everywhere)
+- Tags: `chezmoi` `config`
 
 ## COMP-DRIFT: Check detects missing, modified, and obsolete outputs without writing
 
-Running check --strict --diff fails with exit 1 and prints unified diffs while leaving disk untouched.
+Running `check --strict --diff` fails with exit 1 and prints unified diffs while leaving disk untouched.
 
-Status: [implemented] | Source: [`claim_compile_test.go`](../claim_compile_test.go) | Tags: `check` `diff`
+Metadata:
+
+- Status: [implemented]
+- Source: [`claim_compile_test.go`](../claim_compile_test.go) (`TestClaimCheckDetectsDriftAndDiff`)
+- Requires: [COMP-ALL](#comp-all-default-init-scaffolds-all-bundled-targets-and-compiles-cleanly)
+- Tags: `check` `diff`

@@ -13,8 +13,8 @@ import (
 
 	"golang.org/x/term"
 
-	supagents "github.com/fmind/supagents/v6"
-	"github.com/fmind/supagents/v6/internal/fsutil"
+	supagents "github.com/fmind/supagents/v7"
+	"github.com/fmind/supagents/v7/internal/fsutil"
 )
 
 type colorConfig struct {
@@ -353,7 +353,7 @@ func checkJSONPayload(
 	return payload
 }
 
-func listJSONPayload(res supagents.ListResult, failed bool, scope supagents.Scope, sourceDir string) jsonListPayload {
+func listJSONPayload(res supagents.Report, failed bool, scope supagents.Scope, sourceDir string) jsonListPayload {
 	warnings, errs, mappings := collectIssuesAndMappings(res.Sources, res.FatalErrors, res.Plans)
 	return jsonListPayload{
 		OK:        !failed,

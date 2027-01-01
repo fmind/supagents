@@ -1,18 +1,16 @@
-module github.com/fmind/supagents/v6
+module github.com/fmind/supagents/v7
 
 go 1.27
 
 tool github.com/fmind/go-claims/cmd/go-claims
 
 ignore (
-	claims
-	docs
-	examples
-	skills
+	./dist
+	./tmp
 )
 
 require (
-	github.com/fmind/go-claims v0.7.0
+	github.com/fmind/go-claims v0.10.0
 	github.com/pelletier/go-toml/v2 v2.4.3
 	github.com/urfave/cli/v3 v3.17.1
 	go.yaml.in/yaml/v4 v4.0.0

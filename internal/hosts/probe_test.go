@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fmind/supagents/v6/internal/hosts"
+	"github.com/fmind/supagents/v7/internal/hosts"
 )
 
 func TestProbeEmptyPathReportsUnavailable(t *testing.T) {

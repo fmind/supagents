@@ -10,7 +10,6 @@ import (
 )
 
 var modPartials = claims.Module{
-	Slug:        "partials",
 	Title:       "Partial Inheritance",
 	Description: "Deduplicated post-order DAG inheritance for _*.md partials, {{BODY}} slots, and opt-outs.",
 }
@@ -19,9 +18,10 @@ func TestClaimPartialDiamondAndOptOut(t *testing.T) {
 	t.Parallel()
 	modPartials.Test(t, claims.Spec{
 		ID:          "PART-DAG",
-		Title:       "Diamond partial inheritance deduplicates ancestors and honors TARGET: false",
-		Description: "Multiple parents extending a shared base merge once in post-order, preserve {{BODY}} slots, and respect explicit target opt-outs.",
+		Title:       "Diamond partial inheritance deduplicates ancestors and honors opt-outs",
+		Description: "Multiple parents extending a shared base merge once in post-order, preserve `{{BODY}}` slots, and respect explicit `TARGET: false` opt-outs.",
 		Tags:        []string{"partials", "inheritance"},
+		Requires:    []string{"SEC-ALIAS"},
 	}, func(c *claims.C) {
 		dir := c.TempDir()
 		srcDir := filepath.Join(dir, ".agents", "supagents")
@@ -60,8 +60,9 @@ func TestClaimPartialCycleAndSymlinkFailClosed(t *testing.T) {
 	modPartials.Test(t, claims.Spec{
 		ID:          "PART-FAIL",
 		Title:       "Cyclic and symlinked partials fail closed before any writes",
-		Description: "Invalid partial graphs and symlinked _*.md files abort compilation cleanly with exit code 1.",
+		Description: "Invalid partial graphs and symlinked `_*.md` files abort compilation cleanly with exit code 1.",
 		Tags:        []string{"partials", "security"},
+		Requires:    []string{"PART-DAG", "SEC-SCOPE"},
 	}, func(c *claims.C) {
 		c.Step("Reject cyclic partial inheritance before writing outputs", func() {
 			dir := c.TempDir()

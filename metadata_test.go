@@ -11,8 +11,8 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 
-	supagents "github.com/fmind/supagents/v6"
-	"github.com/fmind/supagents/v6/internal/frontmatter"
+	supagents "github.com/fmind/supagents/v7"
+	"github.com/fmind/supagents/v7/internal/frontmatter"
 )
 
 func parseSkillFrontmatter(t *testing.T, path string) (map[string]any, string) {
@@ -37,7 +37,7 @@ func parseSkillFrontmatter(t *testing.T, path string) (map[string]any, string) {
 	return fm, body
 }
 
-func assertSkillContract(t *testing.T, path, expectedName string) string {
+func assertSkillContract(t *testing.T, path, expectedName string, requireLicense bool) string {
 	t.Helper()
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -47,12 +47,21 @@ func assertSkillContract(t *testing.T, path, expectedName string) string {
 		t.Errorf("%s has %d lines (> 500)", path, lines)
 	}
 	fm, body := parseSkillFrontmatter(t, path)
-	if len(fm) != 2 {
-		t.Errorf("%s: frontmatter has %d keys (%v), want only [name description]", path, len(fm), fm)
+	wantKeys := 2
+	forbidden := []string{"license", "metadata", "allowed-tools", "compatibility", "disable-model-invocation"}
+	if requireLicense {
+		wantKeys = 3
+		forbidden = forbidden[1:]
+		if fm["license"] != "MIT" {
+			t.Errorf("%s: license = %v, want MIT", path, fm["license"])
+		}
 	}
-	for _, forbidden := range []string{"license", "metadata", "allowed-tools", "compatibility", "disable-model-invocation"} {
-		if _, exists := fm[forbidden]; exists {
-			t.Errorf("%s: forbidden frontmatter key %q", path, forbidden)
+	if len(fm) != wantKeys {
+		t.Errorf("%s: frontmatter has %d keys (%v), want %d", path, len(fm), fm, wantKeys)
+	}
+	for _, key := range forbidden {
+		if _, exists := fm[key]; exists {
+			t.Errorf("%s: forbidden frontmatter key %q", path, key)
 		}
 	}
 	if fm["name"] != expectedName {
@@ -88,7 +97,7 @@ func TestUserSkillContract(t *testing.T) {
 	if lines := strings.Count(string(raw), "\n"); lines > 110 {
 		t.Errorf("skills/supagents/SKILL.md has %d lines (> 110)", lines)
 	}
-	body := assertSkillContract(t, skillPath, "supagents")
+	body := assertSkillContract(t, skillPath, "supagents", true)
 	if regexp.MustCompile(`\]\([^)]*\.\./`).MatchString(body) {
 		t.Error("skills/supagents/SKILL.md must not contain ../ links")
 	}
@@ -111,7 +120,7 @@ func TestRepoMaintainerSkills(t *testing.T) {
 		t.Fatalf(".agents/skills dirs = %v, want [harnesses release]", names)
 	}
 	for _, name := range names {
-		assertSkillContract(t, filepath.Join(".agents", "skills", name, "SKILL.md"), name)
+		assertSkillContract(t, filepath.Join(".agents", "skills", name, "SKILL.md"), name, false)
 	}
 }
 
@@ -166,13 +175,13 @@ func TestDocumentedReviewerCompilesForAllTargets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := supagents.Build(t.Context(), supagents.BuildOptions{
+	ws := supagents.Workspace{
 		Scope:     supagents.ScopeProject,
 		Config:    supagents.DefaultConfig(),
 		CWD:       cwd,
 		SourceDir: examplesDir,
-		Strict:    true,
-	})
+	}
+	res, err := ws.Build(t.Context(), supagents.BuildOptions{Strict: true})
 	if err != nil || !res.OK(true) {
 		t.Fatalf("examples/reviewer.md failed to compile cleanly: err=%v res=%+v", err, res)
 	}
@@ -215,12 +224,7 @@ func TestDocumentedReviewerCompilesForAllTargets(t *testing.T) {
 			}
 		}
 	}
-	checked, err := supagents.Check(t.Context(), supagents.Options{
-		Scope:     supagents.ScopeProject,
-		Config:    supagents.DefaultConfig(),
-		CWD:       cwd,
-		SourceDir: examplesDir,
-	})
+	checked, err := ws.Check(t.Context())
 	if err != nil || !checked.OK(true) {
 		t.Fatalf("expected idempotent check, err=%v got %+v", err, checked)
 	}

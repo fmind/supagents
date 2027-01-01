@@ -14,8 +14,8 @@ import (
 
 	"go.yaml.in/yaml/v4"
 
-	"github.com/fmind/supagents/v6/internal/frontmatter"
-	"github.com/fmind/supagents/v6/internal/fsutil"
+	"github.com/fmind/supagents/v7/internal/frontmatter"
+	"github.com/fmind/supagents/v7/internal/fsutil"
 )
 
 // BodySlot is the placeholder substituted with child instructions in partials.
@@ -329,6 +329,27 @@ func parseSingle(path, root string, knownTargets map[string]bool, partial bool, 
 	if err != nil {
 		return cachedRaw{}, err
 	}
+	relPath := base
+	if absPath, err1 := filepath.Abs(path); err1 == nil {
+		if absRoot, err2 := filepath.Abs(root); err2 == nil {
+			if rel, err3 := filepath.Rel(absRoot, absPath); err3 == nil && !strings.HasPrefix(rel, "..") {
+				relPath = rel
+			}
+		}
+	}
+	return parseSingleText(path, base, relPath, rawText, knownTargets, partial)
+}
+
+func parseSingleText(path, base, relPath, rawText string, knownTargets map[string]bool, partial bool) (cachedRaw, error) {
+	re := SourceFilenameRe
+	kind := "source"
+	if partial {
+		re = PartialFilenameRe
+		kind = "partial"
+	}
+	if !re.MatchString(base) {
+		return cachedRaw{}, &frontmatter.ParseError{Message: fmt.Sprintf("%s filename must match %s (got %q)", kind, re.String(), base)}
+	}
 	fmText, body, err := frontmatter.Split(rawText)
 	if err != nil {
 		return cachedRaw{}, err
@@ -349,14 +370,6 @@ func parseSingle(path, root string, knownTargets map[string]bool, partial bool, 
 	}
 	if partial && strings.Count(body, BodySlot) > 1 {
 		return cachedRaw{}, &frontmatter.ParseError{Message: "partial body may contain at most one {{BODY}} placeholder"}
-	}
-	relPath := base
-	if absPath, err1 := filepath.Abs(path); err1 == nil {
-		if absRoot, err2 := filepath.Abs(root); err2 == nil {
-			if rel, err3 := filepath.Rel(absRoot, absPath); err3 == nil && !strings.HasPrefix(rel, "..") {
-				relPath = rel
-			}
-		}
 	}
 	src := &Source{
 		Path:              path,

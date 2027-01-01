@@ -7,8 +7,8 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	supagents "github.com/fmind/supagents/v6"
-	"github.com/fmind/supagents/v6/internal/targets"
+	supagents "github.com/fmind/supagents/v7"
+	"github.com/fmind/supagents/v7/internal/targets"
 )
 
 func TestFormatProbeErrorRuneSafe(t *testing.T) {

@@ -4,14 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 
-	"github.com/fmind/supagents/v6/internal/fsutil"
-	"github.com/fmind/supagents/v6/internal/render"
-	"github.com/fmind/supagents/v6/internal/sources"
+	"github.com/fmind/supagents/v7/internal/fsutil"
+	"github.com/fmind/supagents/v7/internal/render"
+	"github.com/fmind/supagents/v7/internal/sources"
 )
 
 // PathError pairs a failing filesystem path with a diagnostic message and optional cause.
@@ -99,131 +100,152 @@ type diffEntry struct {
 	rendered string
 }
 
-// Options configures read-only and cleanup planning operations (Check, List, PlanClean).
-// Empty or nil Targets operates on all configured targets.
-// Relative SourceDir values resolve against CWD and require an explicit Scope.
-type Options struct {
-	Scope             Scope
-	Config            *Config
-	CWD               string
-	HomeDir           string
-	Targets           []string
-	SourceDir         string
-	AllowCustomOutput bool
-}
-
-// BuildOptions configures Build.
-// Empty or nil Targets operates on all configured targets.
-// Relative SourceDir values resolve against CWD and require an explicit Scope.
-type BuildOptions struct {
-	Scope             Scope
-	Config            *Config
-	CWD               string
-	HomeDir           string
-	Targets           []string
-	SourceDir         string
-	AllowCustomOutput bool
-	DryRun            bool
-	Strict            bool
-}
-
-// BuildResult aggregates sources, plans, writes, unchanged outputs, and diagnostics from Build.
-type BuildResult struct {
+// Report holds shared sources, plans, and diagnostics across compilation operations.
+type Report struct {
 	Sources     []*Source
 	Plans       []Plan
-	Written     []string
-	Unchanged   []string
 	FatalErrors []PathError
 	diffEntries map[string]diffEntry
 }
 
 // ErrorCount returns the total number of fatal and per-source errors.
-func (r BuildResult) ErrorCount() int {
+func (r Report) ErrorCount() int {
 	return len(r.FatalErrors) + countSourceErrors(r.Sources)
 }
 
 // WarningCount returns the total number of per-source warnings.
-func (r BuildResult) WarningCount() int {
+func (r Report) WarningCount() int {
 	return countSourceWarnings(r.Sources)
 }
 
-// OK reports whether the build completed without errors (or warnings when strict is true).
-func (r BuildResult) OK(strict bool) bool {
+// OK reports whether the operation completed without errors (or warnings when strict is true).
+func (r Report) OK(strict bool) bool {
 	return r.ErrorCount() == 0 && (!strict || r.WarningCount() == 0)
 }
 
-// Diff computes a root-pinned, ownership-verified unified diff for a planned output path.
-func (r BuildResult) Diff(path string) (string, error) {
+// Diff computes a root-pinned, ownership-verified unified diff for a planned or obsolete path.
+func (r Report) Diff(path string) (string, error) {
 	return diffFromEntries(r.diffEntries, path)
 }
 
-// CheckResult aggregates sources, plans, drift, obsolete outputs, and diagnostics from Check.
+// Workspace configures a supagents compilation scope and target set.
+// The zero value uses auto-detected scope, the current working directory, and default config.
+// Relative SourceDir values resolve against CWD and require an explicit Scope.
+type Workspace struct {
+	Scope             Scope
+	Config            *Config
+	CWD               string
+	HomeDir           string
+	Targets           []string
+	SourceDir         string
+	AllowCustomOutput bool
+}
+
+// BuildOptions configures [Workspace.Build].
+type BuildOptions struct {
+	DryRun bool
+	Strict bool
+}
+
+// BuildResult aggregates writes, unchanged outputs, and diagnostics from [Workspace.Build].
+type BuildResult struct {
+	Report
+	Written   []string
+	Unchanged []string
+}
+
+// CheckResult aggregates drift, obsolete outputs, and diagnostics from [Workspace.Check].
 type CheckResult struct {
-	Sources           []*Source
-	Plans             []Plan
+	Report
 	Changed           []string
 	Unchanged         []string
 	Obsolete          []string
-	FatalErrors       []PathError
 	OrphanScanSkipped bool
-	diffEntries       map[string]diffEntry
-}
-
-// ErrorCount returns the total number of fatal and per-source errors.
-func (r CheckResult) ErrorCount() int {
-	return len(r.FatalErrors) + countSourceErrors(r.Sources)
-}
-
-// WarningCount returns the total number of per-source warnings.
-func (r CheckResult) WarningCount() int {
-	return countSourceWarnings(r.Sources)
 }
 
 // OK reports whether all outputs match with zero errors, drift, obsolete files, or strict warnings.
 func (r CheckResult) OK(strict bool) bool {
-	return r.ErrorCount() == 0 && (!strict || r.WarningCount() == 0) && len(r.Changed) == 0 && len(r.Obsolete) == 0
+	return r.Report.OK(strict) && len(r.Changed) == 0 && len(r.Obsolete) == 0
 }
 
-// Diff computes a root-pinned, ownership-verified unified diff for a planned or obsolete path.
-func (r CheckResult) Diff(path string) (string, error) {
-	return diffFromEntries(r.diffEntries, path)
+// Compile parses and renders all top-level sources and _*.md partials in fsys
+// without reading or writing the host filesystem.
+// A nil cfg uses [DefaultConfig]; empty targets compiles all configured targets.
+func Compile(fsys fs.FS, cfg *Config, targets ...string) (Report, error) {
+	if cfg == nil {
+		cfg = DefaultConfig()
+	}
+	var selected map[string]bool
+	if len(targets) > 0 {
+		var err error
+		selected, err = cfg.resolveTargets(targets)
+		if err != nil {
+			return Report{}, err
+		}
+	}
+	rawSources, fatal, err := sources.CollectFS(fsys, cfg.knownSet())
+	if err != nil {
+		return Report{}, err
+	}
+	var planned []plannedPath
+	for i, src := range rawSources {
+		for _, tname := range slices.Sorted(maps.Keys(src.Targets)) {
+			if selected != nil && !selected[tname] {
+				continue
+			}
+			tc, ok := cfg.Target(tname)
+			if !ok {
+				continue
+			}
+			planned = append(planned, plannedPath{
+				source:     src,
+				srcIndex:   i,
+				targetName: tname,
+				target:     tc,
+				block:      src.Targets[tname],
+				outputPath: src.Name + tc.FilenameSuffix,
+			})
+		}
+	}
+	pubSources, plans := compilePlans(rawSources, planned)
+	return Report{
+		Sources:     pubSources,
+		Plans:       plans,
+		FatalErrors: toPublicPathErrors(fatal),
+	}, nil
 }
 
-// ListResult holds planned source-to-output mappings and any diagnostics.
-type ListResult struct {
-	Sources     []*Source
-	Plans       []Plan
-	FatalErrors []PathError
+// SourceRoot returns the effective source directory for w.
+func (w Workspace) SourceRoot() (string, error) {
+	cwd := w.CWD
+	if cwd == "" {
+		var err error
+		cwd, err = os.Getwd()
+		if err != nil {
+			return "", err
+		}
+	}
+	if w.SourceDir != "" {
+		if w.Scope == "" {
+			return "", ErrScopeRequired
+		}
+		if err := validateScope(w.Scope); err != nil {
+			return "", err
+		}
+		return resolveSourceDir(w.SourceDir, cwd, w.HomeDir)
+	}
+	scope := w.Scope
+	if scope == "" {
+		scope = DetectScope(cwd)
+	}
+	return sourceRoot(scope, cwd, w.HomeDir)
 }
 
-// ErrorCount returns the total number of fatal and per-source errors.
-func (r ListResult) ErrorCount() int {
-	return len(r.FatalErrors) + countSourceErrors(r.Sources)
-}
-
-// WarningCount returns the total number of per-source warnings.
-func (r ListResult) WarningCount() int {
-	return countSourceWarnings(r.Sources)
-}
-
-// OK reports whether listing completed without errors (or warnings when strict is true).
-func (r ListResult) OK(strict bool) bool {
-	return r.ErrorCount() == 0 && (!strict || r.WarningCount() == 0)
-}
-
-// Build validates and compiles all sources for the requested scope and targets.
+// Build validates and compiles all sources for the workspace.
 // Pre-report failures (config, scope, cwd, unknown targets, unreadable source directory,
 // or context cancellation) return a non-nil error.
-func Build(ctx context.Context, opts BuildOptions) (BuildResult, error) {
-	resolved, err := resolveOpts(ctx, Options{
-		Scope:             opts.Scope,
-		Config:            opts.Config,
-		CWD:               opts.CWD,
-		HomeDir:           opts.HomeDir,
-		Targets:           opts.Targets,
-		SourceDir:         opts.SourceDir,
-		AllowCustomOutput: opts.AllowCustomOutput,
-	}, opts.DryRun, opts.Strict)
+func (w Workspace) Build(ctx context.Context, opts BuildOptions) (BuildResult, error) {
+	resolved, err := resolveOpts(ctx, w, opts.DryRun, opts.Strict)
 	if err != nil {
 		return BuildResult{}, err
 	}
@@ -236,8 +258,8 @@ func Build(ctx context.Context, opts BuildOptions) (BuildResult, error) {
 
 // Check verifies outputs and scans configured target directories for obsolete files without writing.
 // Pre-report failures return a non-nil error.
-func Check(ctx context.Context, opts Options) (CheckResult, error) {
-	resolved, err := resolveOpts(ctx, opts, true, false)
+func (w Workspace) Check(ctx context.Context) (CheckResult, error) {
+	resolved, err := resolveOpts(ctx, w, true, false)
 	if err != nil {
 		return CheckResult{}, err
 	}
@@ -246,12 +268,9 @@ func Check(ctx context.Context, opts Options) (CheckResult, error) {
 		return CheckResult{}, err
 	}
 	res := CheckResult{
-		Sources:     run.result.Sources,
-		Plans:       run.result.Plans,
-		Changed:     run.result.Written,
-		Unchanged:   run.result.Unchanged,
-		FatalErrors: run.result.FatalErrors,
-		diffEntries: run.result.diffEntries,
+		Report:    run.result.Report,
+		Changed:   run.result.Written,
+		Unchanged: run.result.Unchanged,
 	}
 	if res.ErrorCount() > 0 || res.WarningCount() > 0 {
 		res.OrphanScanSkipped = true
@@ -278,17 +297,17 @@ func Check(ctx context.Context, opts Options) (CheckResult, error) {
 
 // List collects and plans all outputs without inspecting or modifying destination files.
 // Pre-report failures return a non-nil error.
-func List(ctx context.Context, opts Options) (ListResult, error) {
-	resolved, err := resolveOpts(ctx, opts, true, false)
+func (w Workspace) List(ctx context.Context) (Report, error) {
+	resolved, err := resolveOpts(ctx, w, true, false)
 	if err != nil {
-		return ListResult{}, err
+		return Report{}, err
 	}
 	rawSources, _, planned, fatal, err := collectAndPlanPaths(ctx, resolved, false)
 	if err != nil {
-		return ListResult{}, err
+		return Report{}, err
 	}
 	pubSources, plans := compilePlans(rawSources, planned)
-	return ListResult{Sources: pubSources, Plans: plans, FatalErrors: fatal}, nil
+	return Report{Sources: pubSources, Plans: plans, FatalErrors: fatal}, nil
 }
 
 func countSourceErrors(srcs []*Source) int {
@@ -356,16 +375,16 @@ func resolveSourceDir(sourceDir, cwd, homeDir string) (string, error) {
 	return expanded, nil
 }
 
-func resolveOpts(ctx context.Context, opts Options, dryRun, strict bool) (resolvedOptions, error) {
+func resolveOpts(ctx context.Context, w Workspace, dryRun, strict bool) (resolvedOptions, error) {
 	if err := ctx.Err(); err != nil {
 		return resolvedOptions{}, err
 	}
 	out := resolvedOptions{
-		scope:             opts.Scope,
-		config:            opts.Config,
-		cwd:               opts.CWD,
-		homeDir:           opts.HomeDir,
-		allowCustomOutput: opts.AllowCustomOutput,
+		scope:             w.Scope,
+		config:            w.Config,
+		cwd:               w.CWD,
+		homeDir:           w.HomeDir,
+		allowCustomOutput: w.AllowCustomOutput,
 		dryRun:            dryRun,
 		strict:            strict,
 	}
@@ -376,7 +395,7 @@ func resolveOpts(ctx context.Context, opts Options, dryRun, strict bool) (resolv
 		}
 		out.cwd = cwd
 	}
-	if opts.SourceDir != "" && out.scope == "" {
+	if w.SourceDir != "" && out.scope == "" {
 		return out, ErrScopeRequired
 	}
 	if out.scope == "" {
@@ -391,15 +410,15 @@ func resolveOpts(ctx context.Context, opts Options, dryRun, strict bool) (resolv
 		}
 		out.config = cfg
 	}
-	if opts.SourceDir != "" {
-		resolvedSrc, err := resolveSourceDir(opts.SourceDir, out.cwd, out.homeDir)
+	if w.SourceDir != "" {
+		resolvedSrc, err := resolveSourceDir(w.SourceDir, out.cwd, out.homeDir)
 		if err != nil {
 			return out, err
 		}
 		out.sourceDir = resolvedSrc
 	}
-	if len(opts.Targets) > 0 {
-		selected, err := out.config.resolveTargets(opts.Targets)
+	if len(w.Targets) > 0 {
+		selected, err := out.config.resolveTargets(w.Targets)
 		if err != nil {
 			return out, err
 		}

@@ -10,7 +10,7 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	supagents "github.com/fmind/supagents/v6"
+	supagents "github.com/fmind/supagents/v7"
 )
 
 func rejectExtraArgs(c *cli.Command) error {
@@ -80,15 +80,9 @@ func preReportError(ctx *runContext, err error) error {
 
 func runBuild(goCtx context.Context, ctx *runContext, dryRun, wantDiff, strict, verbose bool) error {
 	noWrite := dryRun || wantDiff
-	res, err := supagents.Build(goCtx, supagents.BuildOptions{
-		Scope:             ctx.scope,
-		Config:            ctx.config,
-		CWD:               ctx.cwd,
-		Targets:           ctx.targets,
-		SourceDir:         ctx.sourceDir,
-		AllowCustomOutput: ctx.allowCustomOutput,
-		DryRun:            noWrite,
-		Strict:            strict,
+	res, err := ctx.workspace().Build(goCtx, supagents.BuildOptions{
+		DryRun: noWrite,
+		Strict: strict,
 	})
 	if err != nil {
 		return preReportError(ctx, err)
@@ -127,14 +121,7 @@ func emitBuildOutput(
 }
 
 func runCheck(goCtx context.Context, ctx *runContext, wantDiff, strict, verbose bool) error {
-	res, err := supagents.Check(goCtx, supagents.Options{
-		Scope:             ctx.scope,
-		Config:            ctx.config,
-		CWD:               ctx.cwd,
-		Targets:           ctx.targets,
-		SourceDir:         ctx.sourceDir,
-		AllowCustomOutput: ctx.allowCustomOutput,
-	})
+	res, err := ctx.workspace().Check(goCtx)
 	if err != nil {
 		return preReportError(ctx, err)
 	}
@@ -330,14 +317,7 @@ func reportCleanBlockers(ctx *runContext, plan supagents.CleanPlan) error {
 }
 
 func runClean(goCtx context.Context, ctx *runContext, dryRun, yes, noInput bool) error {
-	plan, err := supagents.PlanClean(goCtx, supagents.Options{
-		Scope:             ctx.scope,
-		Config:            ctx.config,
-		CWD:               ctx.cwd,
-		Targets:           ctx.targets,
-		SourceDir:         ctx.sourceDir,
-		AllowCustomOutput: ctx.allowCustomOutput,
-	})
+	plan, err := ctx.workspace().PlanClean(goCtx)
 	if err != nil {
 		return preReportError(ctx, err)
 	}
@@ -434,14 +414,9 @@ func initCommand(stdin io.Reader, stdout, stderr io.Writer, onUsage cli.OnUsageE
 				return err
 			}
 			dryRun := c.Bool("dry-run")
-			res, err := supagents.InitSource(goCtx, stem, supagents.InitOptions{
-				Scope:     ctx.scope,
-				Config:    ctx.config,
-				CWD:       ctx.cwd,
-				Targets:   ctx.targets,
-				SourceDir: ctx.sourceDir,
-				Force:     c.Bool("force"),
-				DryRun:    dryRun,
+			res, err := ctx.workspace().Init(goCtx, stem, supagents.InitOptions{
+				Force:  c.Bool("force"),
+				DryRun: dryRun,
 			})
 			if err != nil {
 				return cliError{code: classifyErrorCode(err), exitCode: exitFail, msg: err.Error()}
@@ -478,7 +453,7 @@ func initCommand(stdin io.Reader, stdout, stderr io.Writer, onUsage cli.OnUsageE
 	}
 }
 
-func emitListOutput(ctx *runContext, res supagents.ListResult, failed bool) error {
+func emitListOutput(ctx *runContext, res supagents.Report, failed bool) error {
 	if ctx.asJSON {
 		return emitJSON(ctx.stdout, listJSONPayload(res, failed, ctx.scope, ctx.effectiveSourceDir))
 	}
@@ -508,14 +483,7 @@ func emitListOutput(ctx *runContext, res supagents.ListResult, failed bool) erro
 }
 
 func runList(goCtx context.Context, ctx *runContext) error {
-	res, err := supagents.List(goCtx, supagents.Options{
-		Scope:             ctx.scope,
-		Config:            ctx.config,
-		CWD:               ctx.cwd,
-		Targets:           ctx.targets,
-		SourceDir:         ctx.sourceDir,
-		AllowCustomOutput: ctx.allowCustomOutput,
-	})
+	res, err := ctx.workspace().List(goCtx)
 	if err != nil {
 		return preReportError(ctx, err)
 	}

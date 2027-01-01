@@ -11,7 +11,6 @@ import (
 )
 
 var modCLI = claims.Module{
-	Slug:        "cli",
 	Title:       "CLI Contract",
 	Description: "Help, version, exit codes, JSON envelopes, environment overrides, and color controls.",
 }
@@ -21,8 +20,9 @@ func TestClaimCLIExitCodesAndHelp(t *testing.T) {
 	modCLI.Test(t, claims.Spec{
 		ID:          "CLI-EXIT",
 		Title:       "CLI honors side-effect-free help, version, and POSIX exit codes",
-		Description: "Bare invocations, invalid flags, and --source-dir without --scope exit 2; --help and --version exit 0 without touching disk.",
+		Description: "Bare invocations, invalid flags, and `--source-dir` without `--scope` exit 2; `--help` and `--version` exit 0 without touching disk.",
 		Tags:        []string{"cli", "exit-codes"},
+		Requires:    []string{"ARCH-BOUNDARIES"},
 	}, func(c *claims.C) {
 		dir := c.TempDir()
 		if res := runCLI(c, dir, nil); res.code != 2 || res.stdout != "" {
@@ -54,9 +54,10 @@ func TestClaimCLIJSONAndEnvOverrides(t *testing.T) {
 	t.Parallel()
 	modCLI.Test(t, claims.Spec{
 		ID:          "CLI-JSON",
-		Title:       "Commands emit schema-stable JSON envelopes and honor SUPAGENTS_* env vars",
-		Description: "Supports unified --json output across commands and picks up SUPAGENTS_SCOPE, SUPAGENTS_CONFIG, and SUPAGENTS_SOURCE_DIR.",
+		Title:       "Commands emit stable JSON envelopes and honor env overrides",
+		Description: "Supports unified `--json` output across commands and picks up `SUPAGENTS_SCOPE`, `SUPAGENTS_CONFIG`, and `SUPAGENTS_SOURCE_DIR`.",
 		Tags:        []string{"cli", "json", "env"},
+		Requires:    []string{"CLI-EXIT", "COMP-ALL"},
 	}, func(c *claims.C) {
 		dir := c.TempDir()
 		cfg := filepath.Join(dir, "custom.yaml")

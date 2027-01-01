@@ -14,12 +14,15 @@
       "id": "CLI-EXIT",
       "id_explicit": true,
       "qualname": "TestClaimCLIExitCodesAndHelp",
+      "requires": [
+        "ARCH-BOUNDARIES"
+      ],
       "section": null,
       "source": {
         "path": "claim_cli_test.go"
       },
       "status": "implemented",
-      "summary": "Bare invocations, invalid flags, and --source-dir without --scope exit 2; --help and --version exit 0 without touching disk.",
+      "summary": "Bare invocations, invalid flags, and `--source-dir` without `--scope` exit 2; `--help` and `--version` exit 0 without touching disk.",
       "tags": [
         "cli",
         "exit-codes"
@@ -40,18 +43,22 @@
       "id": "CLI-JSON",
       "id_explicit": true,
       "qualname": "TestClaimCLIJSONAndEnvOverrides",
+      "requires": [
+        "CLI-EXIT",
+        "COMP-ALL"
+      ],
       "section": null,
       "source": {
         "path": "claim_cli_test.go"
       },
       "status": "implemented",
-      "summary": "Supports unified --json output across commands and picks up SUPAGENTS_SCOPE, SUPAGENTS_CONFIG, and SUPAGENTS_SOURCE_DIR.",
+      "summary": "Supports unified `--json` output across commands and picks up `SUPAGENTS_SCOPE`, `SUPAGENTS_CONFIG`, and `SUPAGENTS_SOURCE_DIR`.",
       "tags": [
         "cli",
         "env",
         "json"
       ],
-      "title": "Commands emit schema-stable JSON envelopes and honor SUPAGENTS_* env vars"
+      "title": "Commands emit stable JSON envelopes and honor env overrides"
     }
   ],
   "counts": {
@@ -62,7 +69,7 @@
     "total": 2
   },
   "description": "Help, version, exit codes, JSON envelopes, environment overrides, and color controls.",
-  "schema_version": 2,
+  "schema_version": 5,
   "slug": "cli",
   "title": "CLI Contract"
 }

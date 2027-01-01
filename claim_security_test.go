@@ -10,7 +10,6 @@ import (
 )
 
 var modSecurity = claims.Module{
-	Slug:        "security",
 	Title:       "Safety & Confinement",
 	Description: "Ownership markers, symlink and scope confinement, YAML alias rejection, and global cleanup consent.",
 }
@@ -19,9 +18,10 @@ func TestClaimRefusesUnownedOverwrite(t *testing.T) {
 	t.Parallel()
 	modSecurity.Test(t, claims.Spec{
 		ID:          "SEC-OWNER",
-		Title:       "Build refuses to overwrite handwritten files before writing any target",
+		Title:       "Build refuses handwritten overwrites before writing any target",
 		Description: "An existing output without the generated ownership marker aborts the entire build without touching siblings.",
 		Tags:        []string{"security", "ownership"},
+		Requires:    []string{"ARCH-BOUNDARIES"},
 	}, func(c *claims.C) {
 		dir := c.TempDir()
 		writeClaimFile(c, filepath.Join(dir, ".agents", "supagents", "agent.md"),
@@ -47,9 +47,10 @@ func TestClaimRejectsSymlinkOutputDirEscapingScope(t *testing.T) {
 	t.Parallel()
 	modSecurity.Test(t, claims.Spec{
 		ID:          "SEC-SCOPE",
-		Title:       "Symlinked output directory escaping scope fails closed across commands",
-		Description: "Default project output directories that traverse a symlink escaping project scope abort build, check, and clean.",
+		Title:       "Symlinked output directory escaping scope fails closed everywhere",
+		Description: "Default project output directories that traverse a symlink escaping project scope abort `build`, `check`, and `clean`.",
 		Tags:        []string{"security", "symlinks"},
+		Requires:    []string{"ARCH-BOUNDARIES"},
 	}, func(c *claims.C) {
 		base := c.TempDir()
 		outside := filepath.Join(base, "outside")
@@ -105,6 +106,7 @@ func TestClaimRejectsYAMLAliasesAndRequiresGlobalCleanConsent(t *testing.T) {
 		Title:       "YAML aliases fail closed and auto-global clean requires consent",
 		Description: "Rejects YAML anchor aliases in frontmatter and refuses unconfirmed deletions in auto-detected global scope.",
 		Tags:        []string{"security", "yaml"},
+		Requires:    []string{"ARCH-BOUNDARIES"},
 	}, func(c *claims.C) {
 		home := c.TempDir()
 		work := c.TempDir()

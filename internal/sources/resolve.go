@@ -4,13 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
-	"github.com/fmind/supagents/v6/internal/frontmatter"
-	"github.com/fmind/supagents/v6/internal/fsutil"
+	"github.com/fmind/supagents/v7/internal/frontmatter"
+	"github.com/fmind/supagents/v7/internal/fsutil"
 )
 
 const (
@@ -25,6 +27,7 @@ type partialResolver struct {
 	knownTargets map[string]bool
 	allowedRoot  string
 	scopeRoot    *fsutil.ScopeRoot
+	fsys         fs.FS
 	ancestors    map[string][]*Source
 	partialSet   map[string]bool
 	state        map[string]uint8
@@ -49,6 +52,9 @@ func (r *partialResolver) fail(ppath, msg string, err error) {
 }
 
 func (r *partialResolver) loadPartial(ppath string) (cachedRaw, error) {
+	if r.fsys != nil {
+		return r.loadFromFS(ppath, true)
+	}
 	isLink, err := fsutil.IsSymlink(ppath)
 	if err != nil {
 		return cachedRaw{}, err
@@ -67,6 +73,34 @@ func (r *partialResolver) loadPartial(ppath string) (cachedRaw, error) {
 		return cachedRaw{}, &frontmatter.ParseError{Message: "partial is not a regular file: " + filepath.Base(ppath)}
 	}
 	return parseSingle(ppath, r.root, r.knownTargets, true, r.allowedRoot, r.scopeRoot)
+}
+
+func (r *partialResolver) loadFromFS(name string, partial bool) (cachedRaw, error) {
+	info, err := fs.Stat(r.fsys, name)
+	if err != nil {
+		if partial && errors.Is(err, fs.ErrNotExist) {
+			return cachedRaw{}, &frontmatter.ParseError{Message: "extended partial does not exist: " + name}
+		}
+		return cachedRaw{}, err
+	}
+	if !info.Mode().IsRegular() {
+		kind := "source"
+		if partial {
+			kind = "partial"
+		}
+		return cachedRaw{}, &frontmatter.ParseError{Message: fmt.Sprintf("%s is not a regular file: %s", kind, name)}
+	}
+	data, err := fs.ReadFile(r.fsys, name)
+	if err != nil {
+		return cachedRaw{}, err
+	}
+	if int64(len(data)) > fsutil.MaxFileBytes {
+		return cachedRaw{}, fmt.Errorf("%w (%d bytes > %d)", fsutil.ErrFileTooLarge, len(data), fsutil.MaxFileBytes)
+	}
+	if !utf8.Valid(data) {
+		return cachedRaw{}, fsutil.ErrInvalidUTF8
+	}
+	return parseSingleText(name, name, name, string(data), r.knownTargets, partial)
 }
 
 func appendUniqueAncestors(dst []*Source, seen map[string]bool, chain []*Source) []*Source {
@@ -115,11 +149,18 @@ func (r *partialResolver) recordCycle(ppath string, stack []string) error {
 	return &InheritedPartialError{Message: "inherited partial failed: " + filepath.Base(ppath)}
 }
 
+func (r *partialResolver) joinRef(ref string) string {
+	if r.fsys != nil {
+		return ref
+	}
+	return filepath.Join(r.root, ref)
+}
+
 func (r *partialResolver) collectParentChain(ppath string, extends, nextStack []string) ([]*Source, error) {
 	seen := make(map[string]bool)
 	var chain []*Source
 	for _, ref := range extends {
-		parent := filepath.Join(r.root, ref)
+		parent := r.joinRef(ref)
 		parentChain, err := r.resolvePartial(parent, nextStack)
 		if err != nil {
 			if _, inherited := errors.AsType[*InheritedPartialError](err); inherited {
@@ -185,7 +226,15 @@ func (r *partialResolver) validateAll(ctx context.Context, partialPaths []string
 }
 
 func (r *partialResolver) resolveSource(path string) (*Source, error) {
-	raw, err := parseSingle(path, r.root, r.knownTargets, false, r.allowedRoot, r.scopeRoot)
+	var (
+		raw cachedRaw
+		err error
+	)
+	if r.fsys != nil {
+		raw, err = r.loadFromFS(path, false)
+	} else {
+		raw, err = parseSingle(path, r.root, r.knownTargets, false, r.allowedRoot, r.scopeRoot)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -195,13 +244,57 @@ func (r *partialResolver) resolveSource(path string) (*Source, error) {
 	seen := make(map[string]bool)
 	var chain []*Source
 	for _, ref := range raw.extends {
-		parentChain, err := r.resolvePartial(filepath.Join(r.root, ref), nil)
+		parentChain, err := r.resolvePartial(r.joinRef(ref), nil)
 		if err != nil {
 			return nil, err
 		}
 		chain = appendUniqueAncestors(chain, seen, parentChain)
 	}
 	return mergeAncestors(chain, raw.src, false)
+}
+
+// CollectFS parses every top-level concrete source and _*.md partial in fsys
+// without touching the host filesystem.
+func CollectFS(fsys fs.FS, knownTargets map[string]bool) ([]*Source, []PathError, error) {
+	if fsys == nil {
+		return nil, nil, errors.New("source filesystem must not be nil")
+	}
+	entries, err := fs.ReadDir(fsys, ".")
+	if err != nil {
+		return nil, nil, err
+	}
+	var sourcePaths, partialPaths []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if filepath.Ext(name) != ".md" {
+			continue
+		}
+		if strings.HasPrefix(name, "_") {
+			partialPaths = append(partialPaths, name)
+		} else {
+			sourcePaths = append(sourcePaths, name)
+		}
+	}
+	slices.Sort(sourcePaths)
+	slices.Sort(partialPaths)
+	resolver := newPartialResolver(".", knownTargets, "", nil)
+	resolver.fsys = fsys
+	if err := resolver.validateAll(context.Background(), partialPaths); err != nil {
+		return nil, nil, err
+	}
+	var out []*Source
+	for _, name := range sourcePaths {
+		src, err := resolver.resolveSource(name)
+		if err != nil {
+			if _, ok := errors.AsType[*InheritedPartialError](err); ok {
+				continue
+			}
+			resolver.fatalErrors = append(resolver.fatalErrors, PathError{Path: name, Message: err.Error(), Err: err})
+			continue
+		}
+		out = append(out, src)
+	}
+	return out, resolver.fatalErrors, nil
 }
 
 func resolveCollectRoot(scopeDir, srcRoot string, explicitSourceDir, requireExists bool) (root, allowedRoot string, err error) {

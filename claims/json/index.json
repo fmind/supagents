@@ -1,13 +1,48 @@
 {
   "counts": {
     "broken": 0,
-    "implemented": 10,
+    "implemented": 12,
     "skipped": 0,
     "todo": 0,
-    "total": 10
+    "total": 12
   },
+  "diagrams": [
+    {
+      "claims": 1,
+      "kinds": [
+        "packages"
+      ],
+      "markdown": "diagrams/packages.md",
+      "slug": "packages",
+      "title": "Packages"
+    },
+    {
+      "claims": 1,
+      "kinds": [
+        "boundaries"
+      ],
+      "markdown": "diagrams/system.md",
+      "slug": "system",
+      "title": "System"
+    }
+  ],
+  "diagrams_json": "json/diagrams.json",
   "markdown": true,
   "modules": [
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 2,
+        "skipped": 0,
+        "todo": 0,
+        "total": 2
+      },
+      "json": "json/architecture.json",
+      "markdown": "architecture.md",
+      "slug": "architecture",
+      "summary": "System boundaries, offline package layers, and confined workspace storage.",
+      "title": "Architecture"
+    },
     {
       "counts": {
         "broken": 0,
@@ -66,8 +101,19 @@
     }
   ],
   "open_items": [],
-  "schema_version": 2,
+  "requirements_markdown": "diagrams/requirements.md",
+  "schema_version": 5,
   "tags": [
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 2,
+        "skipped": 0,
+        "todo": 0,
+        "total": 2
+      },
+      "tag": "architecture"
+    },
     {
       "counts": {
         "broken": 0,
@@ -91,10 +137,10 @@
     {
       "counts": {
         "broken": 0,
-        "implemented": 2,
+        "implemented": 3,
         "skipped": 0,
         "todo": 0,
-        "total": 2
+        "total": 3
       },
       "tag": "cli"
     },
@@ -187,6 +233,16 @@
         "total": 2
       },
       "tag": "partials"
+    },
+    {
+      "counts": {
+        "broken": 0,
+        "implemented": 1,
+        "skipped": 0,
+        "todo": 0,
+        "total": 1
+      },
+      "tag": "sdk"
     },
     {
       "counts": {

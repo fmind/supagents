@@ -15,8 +15,8 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	supagents "github.com/fmind/supagents/v6"
-	"github.com/fmind/supagents/v6/internal/fsutil"
+	supagents "github.com/fmind/supagents/v7"
+	"github.com/fmind/supagents/v7/internal/fsutil"
 )
 
 const (
@@ -62,6 +62,17 @@ type runContext struct {
 	stdin              io.Reader
 	stdout             io.Writer
 	stderr             io.Writer
+}
+
+func (ctx *runContext) workspace() supagents.Workspace {
+	return supagents.Workspace{
+		Scope:             ctx.scope,
+		Config:            ctx.config,
+		CWD:               ctx.cwd,
+		Targets:           ctx.targets,
+		SourceDir:         ctx.sourceDir,
+		AllowCustomOutput: ctx.allowCustomOutput,
+	}
 }
 
 func validateColorMode(v string) error {
@@ -591,7 +602,7 @@ func prepare(c *cli.Command, stdin io.Reader, stdout, stderr io.Writer) (*runCon
 	}
 	effectiveDir := resolvedSrc
 	if effectiveDir == "" {
-		effectiveDir, err = supagents.SourceRoot(scope, cwd, "")
+		effectiveDir, err = (supagents.Workspace{Scope: scope, CWD: cwd}).SourceRoot()
 		if err != nil {
 			return nil, cliError{code: "runtime_error", exitCode: exitFail, msg: fmt.Sprintf("cannot resolve source directory: %v", err)}
 		}

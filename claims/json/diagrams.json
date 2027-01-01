@@ -1,0 +1,293 @@
+{
+  "groups": [
+    {
+      "kinds": [
+        "packages"
+      ],
+      "packages": [
+        {
+          "direct_edges": [
+            {
+              "from": "cmd/supagents",
+              "to": "internal/cli"
+            },
+            {
+              "from": "internal/cli",
+              "to": "."
+            },
+            {
+              "from": "internal/cli",
+              "to": "internal/fsutil"
+            },
+            {
+              "from": "internal/hosts",
+              "to": "."
+            },
+            {
+              "from": "internal/hosts",
+              "to": "internal/fsutil"
+            },
+            {
+              "from": "internal/hosts",
+              "to": "internal/targets"
+            },
+            {
+              "from": ".",
+              "to": "internal/frontmatter"
+            },
+            {
+              "from": ".",
+              "to": "internal/fsutil"
+            },
+            {
+              "from": ".",
+              "to": "internal/render"
+            },
+            {
+              "from": ".",
+              "to": "internal/sources"
+            },
+            {
+              "from": ".",
+              "to": "internal/targets"
+            },
+            {
+              "from": "internal/render",
+              "to": "internal/frontmatter"
+            },
+            {
+              "from": "internal/render",
+              "to": "internal/fsutil"
+            },
+            {
+              "from": "internal/sources",
+              "to": "internal/frontmatter"
+            },
+            {
+              "from": "internal/sources",
+              "to": "internal/fsutil"
+            },
+            {
+              "from": "internal/targets",
+              "to": "internal/frontmatter"
+            }
+          ],
+          "packages": [
+            {
+              "description": "Command supagents compiles shared Markdown subagent sources and _*.md partials into native configurations across supported coding harnesses.",
+              "layer": 4,
+              "layer_name": "CLI Entrypoint",
+              "path": "cmd/supagents"
+            },
+            {
+              "description": "Package cli implements the urfave/cli/v3 command-line interface for supagents.",
+              "layer": 3,
+              "layer_name": "CLI and Host Probes",
+              "path": "internal/cli"
+            },
+            {
+              "description": "Package hosts probes installed coding-harness CLIs against a synthetic compiled reviewer profile without executing any model calls.",
+              "layer": 3,
+              "layer_name": "CLI and Host Probes",
+              "path": "internal/hosts"
+            },
+            {
+              "description": "Package supagents compiles shared Markdown subagent sources and _*.md partials into native configurations across supported coding harnesses.",
+              "layer": 2,
+              "layer_name": "Public Compiler SDK",
+              "path": "."
+            },
+            {
+              "description": "Package render serializes subagent outputs to Markdown or TOML, checks ownership markers, and produces unified diffs.",
+              "layer": 1,
+              "layer_name": "Targets, Render, and Sources",
+              "path": "internal/render"
+            },
+            {
+              "description": "Package sources parses concrete subagent sources, _*.md partials, and deduplicated post-order DAG inheritance.",
+              "layer": 1,
+              "layer_name": "Targets, Render, and Sources",
+              "path": "internal/sources"
+            },
+            {
+              "description": "Package targets holds the canonical metadata for all bundled coding-harness targets.",
+              "layer": 1,
+              "layer_name": "Targets, Render, and Sources",
+              "path": "internal/targets"
+            },
+            {
+              "description": "Package frontmatter provides Markdown frontmatter splitting, alias-free YAML node parsing, and deep cloning/merging helpers.",
+              "layer": 0,
+              "layer_name": "Frontmatter and Filesystem",
+              "path": "internal/frontmatter"
+            },
+            {
+              "description": "Package fsutil provides confined filesystem operations, control-character checks, home expansion, and atomic file writes.",
+              "layer": 0,
+              "layer_name": "Frontmatter and Filesystem",
+              "path": "internal/fsutil"
+            }
+          ],
+          "policies": [
+            "forbid deps . -> net/http",
+            "forbid deps . -> os/exec",
+            "forbid deps internal/frontmatter -> os/exec",
+            "forbid deps internal/fsutil -> os/exec",
+            "strict acyclic layers"
+          ],
+          "provenance": [
+            {
+              "claim_id": "ARCH-LAYERS",
+              "module_slug": "architecture",
+              "source": {
+                "path": "claim_architecture_test.go"
+              }
+            }
+          ],
+          "reduced_edges": [
+            {
+              "from": "cmd/supagents",
+              "to": "internal/cli"
+            },
+            {
+              "from": "internal/cli",
+              "to": "."
+            },
+            {
+              "from": "internal/hosts",
+              "to": "."
+            },
+            {
+              "from": ".",
+              "to": "internal/render"
+            },
+            {
+              "from": ".",
+              "to": "internal/sources"
+            },
+            {
+              "from": ".",
+              "to": "internal/targets"
+            },
+            {
+              "from": "internal/render",
+              "to": "internal/frontmatter"
+            },
+            {
+              "from": "internal/render",
+              "to": "internal/fsutil"
+            },
+            {
+              "from": "internal/sources",
+              "to": "internal/frontmatter"
+            },
+            {
+              "from": "internal/sources",
+              "to": "internal/fsutil"
+            },
+            {
+              "from": "internal/targets",
+              "to": "internal/frontmatter"
+            }
+          ],
+          "title": "Package Architecture"
+        }
+      ],
+      "slug": "packages",
+      "title": "Packages"
+    },
+    {
+      "boundaries": [
+        {
+          "capabilities": [
+            "build",
+            "check",
+            "clean",
+            "init",
+            "list"
+          ],
+          "kind": "inbound",
+          "name": "CLI",
+          "peer": "Developer / CI",
+          "provenance": [
+            {
+              "claim_id": "ARCH-BOUNDARIES",
+              "module_slug": "architecture",
+              "source": {
+                "path": "claim_architecture_test.go"
+              }
+            }
+          ],
+          "rules": [
+            {
+              "kind": "accept",
+              "label": "prints version cleanly without disk writes"
+            },
+            {
+              "kind": "reject",
+              "label": "unknown command exits with usage code 2"
+            }
+          ],
+          "transport": "CLI"
+        },
+        {
+          "kind": "inbound",
+          "name": "Go SDK",
+          "peer": "Go Embedder",
+          "provenance": [
+            {
+              "claim_id": "ARCH-BOUNDARIES",
+              "module_slug": "architecture",
+              "source": {
+                "path": "claim_architecture_test.go"
+              }
+            }
+          ],
+          "rules": [
+            {
+              "kind": "accept",
+              "label": "compiles sources and partials purely in memory"
+            },
+            {
+              "kind": "reject",
+              "label": "rejects unknown target filter"
+            }
+          ],
+          "transport": "Compile / Workspace"
+        },
+        {
+          "kind": "store",
+          "name": "Workspace Storage",
+          "peer": "Project / Global Dirs",
+          "provenance": [
+            {
+              "claim_id": "ARCH-BOUNDARIES",
+              "module_slug": "architecture",
+              "source": {
+                "path": "claim_architecture_test.go"
+              }
+            }
+          ],
+          "rules": [
+            {
+              "kind": "accept",
+              "label": "writes and checks confined outputs atomically"
+            },
+            {
+              "kind": "reject",
+              "label": "refuses unowned file overwrite"
+            }
+          ],
+          "transport": "os.Root"
+        }
+      ],
+      "kinds": [
+        "boundaries"
+      ],
+      "slug": "system",
+      "system": "supagents",
+      "title": "System"
+    }
+  ],
+  "schema_version": 5
+}

@@ -10,34 +10,25 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/fmind/supagents/v6/internal/fsutil"
-	"github.com/fmind/supagents/v6/internal/render"
-	"github.com/fmind/supagents/v6/internal/sources"
+	"github.com/fmind/supagents/v7/internal/fsutil"
+	"github.com/fmind/supagents/v7/internal/render"
+	"github.com/fmind/supagents/v7/internal/sources"
 )
 
 // CleanPlan holds orphaned outputs and any blockers preventing cleanup.
 type CleanPlan struct {
+	Report
 	Orphans     []string
-	Sources     []*Source
-	FatalErrors []PathError
 	orphanRoots map[string]string
 }
 
 // HasBlockers reports whether any fatal error, source error, or source warning blocks cleanup.
 func (p CleanPlan) HasBlockers() bool {
-	if len(p.FatalErrors) > 0 {
-		return true
-	}
-	for _, src := range p.Sources {
-		if len(src.Errors) > 0 || len(src.Warnings) > 0 {
-			return true
-		}
-	}
-	return false
+	return !p.OK(true)
 }
 
 // Unlink re-verifies the ownership marker on path and removes it through the
-// os.OpenRoot handle pinned to the confinement root recorded by PlanClean.
+// os.OpenRoot handle pinned to the confinement root recorded by [Workspace.PlanClean].
 func (p CleanPlan) Unlink(ctx context.Context, path string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -49,11 +40,26 @@ func (p CleanPlan) Unlink(ctx context.Context, path string) error {
 	return fsutil.RemoveCheckedRegularInScope(root, path, checkOwnedContent)
 }
 
+// Clean removes every orphan in p in order, stopping on the first error.
+func (p CleanPlan) Clean(ctx context.Context) ([]string, error) {
+	if p.HasBlockers() {
+		return nil, errors.New("cannot clean while blockers exist")
+	}
+	removed := make([]string, 0, len(p.Orphans))
+	for _, path := range p.Orphans {
+		if err := p.Unlink(ctx, path); err != nil {
+			return removed, err
+		}
+		removed = append(removed, path)
+	}
+	return removed, nil
+}
+
 // PlanClean gathers orphaned marker-bearing files alongside any blocking diagnostics.
 // Pre-report failures (config, scope, cwd, unknown targets, unreadable source directory,
 // or context cancellation) return a non-nil error.
-func PlanClean(ctx context.Context, opts Options) (CleanPlan, error) {
-	resolved, err := resolveOpts(ctx, opts, true, false)
+func (w Workspace) PlanClean(ctx context.Context) (CleanPlan, error) {
+	resolved, err := resolveOpts(ctx, w, true, false)
 	if err != nil {
 		return CleanPlan{}, err
 	}
@@ -64,7 +70,8 @@ func PlanClean(ctx context.Context, opts Options) (CleanPlan, error) {
 	pubSources, plans := compilePlans(rawSources, planned)
 	inputs := buildInputIndex(pubSources, partialPaths, len(fatal) == 0)
 	fatal = append(fatal, checkPlanCollisions(plans, inputs, nil)...)
-	plan := CleanPlan{Sources: pubSources, FatalErrors: fatal}
+	report := Report{Sources: pubSources, Plans: plans, FatalErrors: fatal}
+	plan := CleanPlan{Report: report}
 	if plan.HasBlockers() {
 		return plan, nil
 	}

@@ -11,31 +11,12 @@ import (
 	"testing"
 )
 
-const archModulePath = "github.com/fmind/supagents/v6"
-
 var archSkipDirs = map[string]bool{
 	".git":     true,
 	"claims":   true,
 	"docs":     true,
 	"examples": true,
 	"skills":   true,
-}
-
-func classifySupagentsLayer(rel string) (int, bool) {
-	switch rel {
-	case "internal/frontmatter", "internal/fsutil":
-		return 0, true
-	case "internal/targets", "internal/render", "internal/sources":
-		return 1, true
-	case ".":
-		return 2, true
-	case "internal/cli", "internal/hosts":
-		return 3, true
-	case "cmd/supagents":
-		return 4, true
-	default:
-		return 0, false
-	}
 }
 
 func walkSupagentsProdGo(t *testing.T, mode parser.Mode, fn func(relPath, relDir string, file *ast.File)) {
@@ -65,45 +46,6 @@ func walkSupagentsProdGo(t *testing.T, mode parser.Mode, fn func(relPath, relDir
 	})
 	if err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestPackageImportDAG(t *testing.T) {
-	t.Parallel()
-	var violations []string
-	walkSupagentsProdGo(t, parser.ImportsOnly, func(relPath, relDir string, file *ast.File) {
-		srcLayer, ok := classifySupagentsLayer(relDir)
-		if !ok {
-			violations = append(violations, relPath+": unclassified package "+relDir)
-			return
-		}
-		for _, imp := range file.Imports {
-			raw, err := strconv.Unquote(imp.Path.Value)
-			if err != nil {
-				violations = append(violations, relPath+": bad import "+imp.Path.Value)
-				continue
-			}
-			var dstRel string
-			switch {
-			case raw == archModulePath:
-				dstRel = "."
-			case strings.HasPrefix(raw, archModulePath+"/"):
-				dstRel = strings.TrimPrefix(raw, archModulePath+"/")
-			default:
-				continue
-			}
-			dstLayer, ok := classifySupagentsLayer(dstRel)
-			if !ok {
-				violations = append(violations, relPath+": unclassified import "+dstRel)
-				continue
-			}
-			if dstLayer > srcLayer || (dstLayer == srcLayer && dstRel != relDir) {
-				violations = append(violations, relPath+": forbidden layer edge "+relDir+" -> "+dstRel)
-			}
-		}
-	})
-	if len(violations) > 0 {
-		t.Fatalf("architecture DAG violations:\n%s", strings.Join(violations, "\n"))
 	}
 }
 

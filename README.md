@@ -4,7 +4,7 @@
 
 # Supagents
 
-[![CI](https://github.com/fmind/supagents/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/fmind/supagents/actions/workflows/ci.yml) [![Go Reference](https://pkg.go.dev/badge/github.com/fmind/supagents/v6.svg)](https://pkg.go.dev/github.com/fmind/supagents/v6) [![Release](https://img.shields.io/github/v/release/fmind/supagents)](https://github.com/fmind/supagents/releases/latest) [![Go Version](https://img.shields.io/github/go-mod/go-version/fmind/supagents)](go.mod) [![License: MIT](https://img.shields.io/badge/license-MIT-174EA6)](LICENSE)
+[![CI](https://github.com/fmind/supagents/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/fmind/supagents/actions/workflows/ci.yml) [![Go Reference](https://pkg.go.dev/badge/github.com/fmind/supagents/v7.svg)](https://pkg.go.dev/github.com/fmind/supagents/v7) [![Release](https://img.shields.io/github/v/release/fmind/supagents)](https://github.com/fmind/supagents/releases/latest) [![Go Version](https://img.shields.io/github/go-mod/go-version/fmind/supagents)](go.mod) [![License: MIT](https://img.shields.io/badge/license-MIT-174EA6)](LICENSE)
 
 Maintain shared subagent instructions across **13 AI coding tools** from one canonical Git source.
 
@@ -57,10 +57,10 @@ Or install via `mise`, Go, Linux packages (`.deb`, `.rpm`, `.apk`, `.pkg.tar.zst
 
 ```bash
 mise use -g github:fmind/supagents
-go install github.com/fmind/supagents/v6/cmd/supagents@latest
+go install github.com/fmind/supagents/v7/cmd/supagents@latest
 ```
 
-You can also embed the compiler as a Go library via `github.com/fmind/supagents/v6` ([Go Reference](https://pkg.go.dev/github.com/fmind/supagents/v6)).
+You can also embed the compiler as a Go library via `github.com/fmind/supagents/v7` ([Go Reference](https://pkg.go.dev/github.com/fmind/supagents/v7)).
 
 ## Usage
 
@@ -158,10 +158,10 @@ supagents build --scope project --source-dir dot_agents/supagents --config supag
 
 ### Plugin and hooks
 
-Install the standalone [/supagents skill](skills/supagents/SKILL.md) or [Agent Plugins 1.0](https://agent-plugins.org/) manifest ([plugin.json](plugin.json)):
+Install the standalone [/supagents skill](skills/supagents/SKILL.md) with the GitHub CLI or [Agent Plugins 1.0](https://agent-plugins.org/) manifest ([plugin.json](plugin.json)):
 
 ```bash
-skills add fmind/supagents -s supagents
+gh skill install fmind/supagents supagents
 copilot plugin install fmind/supagents
 ```
 
@@ -186,6 +186,12 @@ repos:
 | `mise run all`     | Check, single-pass test/claims/coverage, and `CGO_ENABLED=0` build |
 | `mise run hosts`   | Probe installed host CLIs with zero model calls                    |
 | `mise run vuln`    | Online vulnerability scan via `govulncheck`                        |
+
+## AI Agents
+
+- **Skill and plugin**: Install [skills/supagents/SKILL.md](skills/supagents/SKILL.md) via `gh skill install fmind/supagents supagents`, or load [plugin.json](plugin.json).
+- **CLI and SDK**: Use `supagents --help` or `go doc github.com/fmind/supagents/v7` ([pkg.go.dev](https://pkg.go.dev/github.com/fmind/supagents/v7)).
+- **Specs and rules**: Read [claims/README.md](claims/README.md) (`claims/json/`) and contributor [AGENTS.md](AGENTS.md).
 
 ## Security
 
