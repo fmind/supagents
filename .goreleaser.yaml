@@ -4,7 +4,11 @@ version: 2
 project_name: supagents
 before:
   hooks:
-    - sh -c 'set -e; rm -rf tmp/completions; mkdir -p tmp/completions; for sh in bash zsh fish; do go run ./cmd/supagents completion "$sh" > "tmp/completions/supagents.$sh"; done'
+    - rm -rf tmp/completions
+    - mkdir -p tmp/completions
+    - sh -c 'go run ./cmd/supagents completion bash > tmp/completions/supagents.bash'
+    - sh -c 'go run ./cmd/supagents completion zsh > tmp/completions/supagents.zsh'
+    - sh -c 'go run ./cmd/supagents completion fish > tmp/completions/supagents.fish'
 builds:
   - main: ./cmd/supagents
     binary: supagents
@@ -113,5 +117,6 @@ changelog:
       - "^style:"
       - "^test:"
 release:
+  draft: true
   prerelease: auto
   replace_existing_draft: true

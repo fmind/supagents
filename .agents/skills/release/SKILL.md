@@ -1,26 +1,27 @@
 ---
 name: release
-description: "Prepare, tag, publish, and verify a supagents Go release via GoReleaser, GitHub Releases, and the Go module proxy."
+description: "Prepare and verify supagents-specific manifest and probe deltas for an authorized Go release."
 ---
 
 # Release
 
-Repo-specific checklist for explicitly authorized `supagents` releases.
+Repo-specific delta checklist for explicitly authorized `supagents` releases.
 
-The `cd.yml` workflow gates every version tag on `ci.yml`, verifies `plugin.json` matches the tag, publishes static binaries with provenance, and warms `proxy.golang.org`.
+Follow the global `git-delivery/release` and `go/release` skills for signed tagging, CI/CD watching, immutable release checks, SLSA attestations, Homebrew/Scoop tap verification, and Go proxy checks.
 
-## Workflow
+## Repo deltas
 
 ### 1. Bump plugin manifest version
 
-- Set `version` to `X.Y.Z` in [plugin.json](../../../plugin.json).
+- Set `version` to `X.Y.Z` in [plugin.json](../../../plugin.json) before committing `chore(release): vX.Y.Z`.
 
-### 2. Qualify locally
+### 2. Run repo-specific qualification checks
 
-- Run the manifest version check, full gate, vulnerability scan, host probe, and GoReleaser snapshot build before committing.
+- Run the manifest parity check, full offline gate, vulnerability scan, offline host probes, and GoReleaser snapshot build before pushing `main`.
 
 ```bash
 SUPAGENTS_RELEASE_TAG="vX.Y.Z" go test -count=1 -run '^TestPluginManifests$' .
+mise run format
 mise run all
 mise run vuln
 mise run hosts
@@ -28,30 +29,10 @@ goreleaser release --snapshot --clean
 mise run clean
 ```
 
-### 3. Commit, push, and tag
+### 3. Tag and verify via global release skills
 
-- Commit `chore(release): vX.Y.Z` with Lefthook enabled, push `origin main`, and wait for exact-HEAD CI to pass.
-- Create and verify a signed annotated tag (explicit `-a` skips signing even with `tag.forceSignAnnotated=true`), then push it to trigger `cd.yml`.
-
-```bash
-git tag -s "vX.Y.Z" -m "vX.Y.Z" "$(git rev-parse HEAD)"
-git verify-tag "vX.Y.Z"
-git push origin "refs/tags/vX.Y.Z"
-```
-
-### 4. Verify publication
-
-- Confirm GitHub Release assets and `checksums.txt` are published.
-- Confirm `Casks/supagents.rb` is updated by `fmind/homebrew-tap`'s `update.yml` workflow and `bucket/supagents.json` is updated by `fmind/scoop-bucket`'s `update.yml` workflow (both dispatched using the shared `WORKFLOW_DISPATCH_TOKEN` with `Actions: Read and write` only) in the `release` GitHub environment.
-- Confirm `supagents` is listed accurately in both `fmind/homebrew-tap` and `fmind/scoop-bucket` `README.md` tables when onboarding or changing its description.
-- Verify provenance with `gh attestation verify <archive> --repo fmind/supagents --deny-self-hosted-runners --signer-workflow fmind/supagents/.github/workflows/cd.yml --source-ref refs/tags/vX.Y.Z` and test installation via `go install github.com/fmind/supagents/v6/cmd/supagents@vX.Y.Z`.
-
-## Gotchas
-
-### Release boundaries
-
-- **Never bypass hooks or CI**: Leave Lefthook checks enabled and wait for exact-HEAD CI before pushing tags.
-- **Keep tags immutable**: Never move or delete a published release tag once pushed.
+- Push `main`, wait for exact-HEAD CI, and push signed tag `refs/tags/vX.Y.Z` via global `git-delivery/release`.
+- Run the global `verify_release.py` verifier (`--commit`, `--wait 120`) to verify release immutability, checksums, SLSA attestations, `Casks/supagents.rb`, `bucket/supagents.json`, and `proxy.golang.org`, then smoke-test `go install "$(go list -m)/cmd/supagents@vX.Y.Z"`.
 
 ## Documentation
 

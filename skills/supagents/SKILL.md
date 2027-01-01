@@ -1,6 +1,7 @@
 ---
 name: supagents
 description: "Scaffold, compile, check, and clean shared subagent profiles and _*.md partials across AI coding tools with the supagents CLI."
+license: MIT
 ---
 
 # Supagents
