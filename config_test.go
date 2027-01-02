@@ -103,7 +103,7 @@ func TestLoadConfigOverridesAndValidation(t *testing.T) {
 			t.Fatalf("global_path-only override must refuse symlinked project output dir: err=%v res=%+v", err, globalOnlyRes)
 		}
 		projPath := filepath.Join(dir, "proj.yaml")
-		if err := os.WriteFile(projPath, []byte("targets:\n  claude:\n    project_path: .claude/agents\n"), 0o600); err != nil {
+		if err := os.WriteFile(projPath, []byte("targets:\n  claude:\n    project_path: .claude/agents\n    allow_symlink_project_dir: true\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		projCfg, err := supagents.LoadConfig(projPath)
@@ -123,9 +123,25 @@ func TestLoadConfigOverridesAndValidation(t *testing.T) {
 		if err != nil || globalInScope.ErrorCount() == 0 {
 			t.Fatalf("global_path-only override must refuse in-scope symlinked project dir: err=%v res=%+v", err, globalInScope)
 		}
-		explicitInScope, err := (supagents.Workspace{Scope: supagents.ScopeProject, Config: projCfg, CWD: repo}).Build(t.Context(), supagents.BuildOptions{})
+		// Round-tripping through NewConfig(projCfg.Targets()) must preserve AllowSymlinkProjectDir faithfully.
+		roundTripped, err := supagents.NewConfig(projCfg.Targets())
+		if err != nil {
+			t.Fatalf("NewConfig(projCfg.Targets()): %v", err)
+		}
+		explicitInScope, err := (supagents.Workspace{Scope: supagents.ScopeProject, Config: roundTripped, CWD: repo}).Build(t.Context(), supagents.BuildOptions{})
 		if err != nil || !explicitInScope.OK(true) || len(explicitInScope.Written) != 1 {
-			t.Fatalf("explicit project_path should allow in-scope symlinked project dir: err=%v res=%+v", err, explicitInScope)
+			t.Fatalf("allow_symlink_project_dir should allow in-scope symlinked project dir after NewConfig round-trip: err=%v res=%+v", err, explicitInScope)
+		}
+		// Custom relative project target without AllowSymlinkProjectDir refuses in-scope symlinks.
+		customRelCfg, err := supagents.NewConfig(map[string]supagents.TargetConfig{
+			"CLAUDE": {ProjectPath: ".claude/agents"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		deniedRel, err := (supagents.Workspace{Scope: supagents.ScopeProject, Config: customRelCfg, CWD: repo}).Build(t.Context(), supagents.BuildOptions{})
+		if err != nil || deniedRel.ErrorCount() == 0 {
+			t.Fatalf("target without AllowSymlinkProjectDir must refuse in-scope symlink: err=%v res=%+v", err, deniedRel)
 		}
 	}
 
@@ -161,6 +177,7 @@ func TestLoadConfigOverridesAndValidation(t *testing.T) {
 		{"missing_both_paths", "targets:\n  MYTOOL: {}\n", "at least one of global_path or project_path"},
 		{"bad_required_fields_type", "targets:\n  CLAUDE:\n    required_fields: name\n", "required_fields"},
 		{"bad_required_fields_entry", "targets:\n  CLAUDE:\n    required_fields: [\"bad field\"]\n", "required_fields"},
+		{"bad_allow_symlink_type", "targets:\n  CLAUDE:\n    allow_symlink_project_dir: \"true\"\n", "allow_symlink_project_dir"},
 		{"multi_doc", "targets: {}\n---\nextra: true\n", "single YAML document"},
 		{"empty_suffix", "targets:\n  CODEX:\n    filename_suffix: \"\"\n", "filename_suffix"},
 		{"dot_suffix", "targets:\n  CLAUDE:\n    filename_suffix: \".\"\n", "filename_suffix"},
@@ -255,6 +272,20 @@ func TestDetectScopeFailClosed(t *testing.T) {
 	symlinkOrSkip(t, regularFile, filepath.Join(dir, ".agents"))
 	if got := supagents.DetectScope(dir); got != supagents.ScopeProject {
 		t.Fatalf("symlink to regular file .agents scope = %q, want project", got)
+	}
+
+	if runtime.GOOS != "windows" {
+		escDir := t.TempDir()
+		outside := t.TempDir()
+		symlinkOrSkip(t, outside, filepath.Join(escDir, ".agents"))
+		if got := supagents.DetectScope(escDir); got != supagents.ScopeProject {
+			t.Fatalf("escaping symlink .agents scope = %q, want project", got)
+		}
+		uncDir := t.TempDir()
+		symlinkOrSkip(t, "//attacker.example/share", filepath.Join(uncDir, ".agents"))
+		if got := supagents.DetectScope(uncDir); got != supagents.ScopeProject {
+			t.Fatalf("UNC symlink .agents scope = %q, want project", got)
+		}
 	}
 
 	if runtime.GOOS == "windows" {
@@ -353,6 +384,8 @@ func TestTargetConfigValidateAndNewConfigRejectInvalidFields(t *testing.T) {
 		{"project_spaces", supagents.TargetConfig{GlobalPath: "~/.x", ProjectPath: "   "}, "project_path"},
 		{"project_escape", supagents.TargetConfig{GlobalPath: "~/.x", ProjectPath: ".a\x1b"}, "project_path"},
 		{"project_nul", supagents.TargetConfig{GlobalPath: "~/.x", ProjectPath: ".a\x00"}, "project_path"},
+		{"global_unc", supagents.TargetConfig{GlobalPath: "//attacker.example/share", ProjectPath: ".x"}, "global_path"},
+		{"project_unc", supagents.TargetConfig{GlobalPath: "~/.x", ProjectPath: `\\attacker.example\share`}, "project_path"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

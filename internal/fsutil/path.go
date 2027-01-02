@@ -247,7 +247,7 @@ func EscapesScope(path, scopeDir string, enforceAlways bool) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if IsWithin(absPath, absScope) {
+	if IsWithin(absPath, absScope) || IsWithin(absPath, resolvedScope) {
 		resolvedPath, err := ResolvePath(path)
 		if err != nil {
 			return false, err

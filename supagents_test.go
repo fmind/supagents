@@ -66,8 +66,14 @@ func TestBuildCheckCleanLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	clean, err := (supagents.Workspace{Scope: supagents.ScopeProject, CWD: cwd}).PlanClean(t.Context())
-	if err != nil || clean.HasBlockers() || len(clean.Orphans) != 3 {
+	if err != nil || !clean.OK() || len(clean.Orphans) != 3 {
 		t.Fatalf("unexpected clean plan: err=%v clean=%+v", err, clean)
+	}
+	if orphanDiff, diffErr := clean.Diff(clean.Orphans[0]); diffErr != nil || !strings.Contains(orphanDiff, "+++ /dev/null") {
+		t.Fatalf("CleanPlan.Diff(orphan) = (%q, %v), want deletion diff", orphanDiff, diffErr)
+	}
+	if _, diffErr := (supagents.CleanPlan{}).Diff(filepath.Join(cwd, "unrecorded.md")); diffErr == nil || !strings.Contains(diffErr.Error(), "no confinement root recorded") {
+		t.Fatalf("zero CleanPlan.Diff must fail closed, got %v", diffErr)
 	}
 	for _, orphan := range clean.Orphans {
 		if err := clean.Unlink(t.Context(), orphan); err != nil {
@@ -246,7 +252,7 @@ func TestOverlappingSourcePreservedDuringClean(t *testing.T) {
 		t.Fatalf("unexpected build: err=%v res=%+v", err, res)
 	}
 	clean, err := (supagents.Workspace{Scope: supagents.ScopeProject, Config: cfg, CWD: cwd, SourceDir: srcDir}).PlanClean(t.Context())
-	if err != nil || clean.HasBlockers() || len(clean.Orphans) != 0 {
+	if err != nil || !clean.OK() || len(clean.Orphans) != 0 {
 		t.Fatalf("marked source must not be reported as orphan: err=%v clean=%+v", err, clean)
 	}
 	if _, err := os.Stat(srcPath); err != nil {
@@ -418,7 +424,7 @@ func TestInvalidScopeAndStrictWarningsBlockOperations(t *testing.T) {
 		t.Fatalf("Check with warnings must skip orphan scan, err=%v got %+v", err, checked)
 	}
 	clean, err := (supagents.Workspace{Scope: supagents.ScopeProject, CWD: warnDir}).PlanClean(t.Context())
-	if err != nil || !clean.HasBlockers() {
+	if err != nil || clean.OK() {
 		t.Fatalf("PlanClean with warnings must report blockers, err=%v got %+v", err, clean)
 	}
 
@@ -493,7 +499,7 @@ func TestExternalSymlinkedTargetDirLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	clean, err := (supagents.Workspace{Scope: supagents.ScopeProject, Config: cfg, CWD: repo}).PlanClean(t.Context())
-	if err != nil || clean.HasBlockers() || len(clean.Orphans) != 1 {
+	if err != nil || !clean.OK() || len(clean.Orphans) != 1 {
 		t.Fatalf("PlanClean via symlinked external target dir failed: err=%v got %+v", err, clean)
 	}
 	if err := clean.Unlink(t.Context(), clean.Orphans[0]); err != nil {
@@ -520,7 +526,7 @@ func TestUNCOutputDirectivesFailClosedAcrossCommands(t *testing.T) {
 		if res, err := (supagents.Workspace{Scope: supagents.ScopeProject, CWD: cwd, AllowCustomOutput: true}).Build(t.Context(), supagents.BuildOptions{}); err != nil || res.ErrorCount() == 0 || len(res.Written) != 0 {
 			t.Fatalf("Build(%q) must fail closed without writes: err=%v res=%+v", raw, err, res)
 		}
-		if res, err := opts.PlanClean(t.Context()); err != nil || !res.HasBlockers() {
+		if res, err := opts.PlanClean(t.Context()); err != nil || res.OK() {
 			t.Fatalf("PlanClean(%q) must block cleanup: err=%v res=%+v", raw, err, res)
 		}
 	}
@@ -586,7 +592,7 @@ func TestPlanCleanBlocksOnRenderErrorsAndCollisions(t *testing.T) {
 	orphan := writeSrc(t, filepath.Join(cwd, ".claude", "agents"), "old.md", "---\n"+marker+"\n---\nOld.\n")
 	writeSrc(t, filepath.Join(cwd, ".agents", "supagents"), "reviewer.md", "---\nname: reviewer\nCODEX: {}\n---\nBody.\n")
 	clean, err := (supagents.Workspace{Scope: supagents.ScopeProject, CWD: cwd}).PlanClean(t.Context())
-	if err != nil || !clean.HasBlockers() || len(clean.Orphans) != 0 {
+	if err != nil || clean.OK() || len(clean.Orphans) != 0 {
 		t.Fatalf("PlanClean must block on render error, err=%v got %+v", err, clean)
 	}
 	if _, err := os.Stat(orphan); err != nil {
@@ -600,7 +606,7 @@ func TestPlanCleanBlocksOnRenderErrorsAndCollisions(t *testing.T) {
 	writeSrc(t, filepath.Join(cwdDup, ".agents", "supagents"), "one.md", "---\nname: one\nCLAUDE:\n  OUTPUT: "+targetOut+"\n---\nOne.\n")
 	writeSrc(t, filepath.Join(cwdDup, ".agents", "supagents"), "two.md", "---\nname: two\nCLAUDE:\n  OUTPUT: "+targetOut+"\n---\nTwo.\n")
 	cleanDup, err := (supagents.Workspace{Scope: supagents.ScopeProject, CWD: cwdDup}).PlanClean(t.Context())
-	if err != nil || !cleanDup.HasBlockers() || len(cleanDup.Orphans) != 0 {
+	if err != nil || cleanDup.OK() || len(cleanDup.Orphans) != 0 {
 		t.Fatalf("PlanClean must block on duplicate OUTPUT collision, err=%v got %+v", err, cleanDup)
 	}
 	if !errors.Is(cleanDup.FatalErrors[0], supagents.ErrCollision) {
@@ -643,7 +649,7 @@ func TestTargetFilteredCleanProtectsSiblingOutputs(t *testing.T) {
 		t.Fatalf("CheckResult.Diff(orphan) = (%q, %v)", delDiff, err)
 	}
 	clean, err := (supagents.Workspace{Scope: supagents.ScopeProject, Config: cfg, CWD: cwd, Targets: []string{"CLAUDE"}}).PlanClean(t.Context())
-	if err != nil || clean.HasBlockers() || len(clean.Orphans) != 1 || clean.Orphans[0] != orphan {
+	if err != nil || !clean.OK() || len(clean.Orphans) != 1 || clean.Orphans[0] != orphan {
 		t.Fatalf("filtered PlanClean must protect sibling AGY output and flag only retired.md: err=%v got %+v", err, clean)
 	}
 }
@@ -858,11 +864,77 @@ func TestCompileInMemoryAndCleanPlanClean(t *testing.T) {
 		t.Fatal(err)
 	}
 	plan, err := ws.PlanClean(t.Context())
-	if err != nil || plan.HasBlockers() || len(plan.Orphans) != 2 {
+	if err != nil || !plan.OK() || len(plan.Orphans) != 2 {
 		t.Fatalf("PlanClean = (err=%v, orphans=%v)", err, plan.Orphans)
 	}
-	removed, err := plan.Clean(t.Context())
-	if err != nil || len(removed) != 2 {
-		t.Fatalf("CleanPlan.Clean = (%v, %v), want 2 removed", removed, err)
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := (supagents.CleanPlan{}).Clean(canceled); !errors.Is(err, context.Canceled) {
+		t.Fatalf("CleanPlan.Clean(canceled) err = %v, want context.Canceled", err)
+	}
+	// TOCTOU unowned replacement returns *PathError carrying the failing path and ErrUnownedFile.
+	if err := os.WriteFile(plan.Orphans[1], []byte("handwritten\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	partialRemoved, cleanErr := plan.Clean(t.Context())
+	if len(partialRemoved) != 1 {
+		t.Fatalf("CleanPlan.Clean partialRemoved = %v, want 1", partialRemoved)
+	}
+	pe, ok := errors.AsType[*supagents.PathError](cleanErr)
+	if !ok || pe.Path != plan.Orphans[1] || !errors.Is(cleanErr, supagents.ErrUnownedFile) {
+		t.Fatalf("CleanPlan.Clean TOCTOU err = %#v, want *PathError for %s wrapping ErrUnownedFile", cleanErr, plan.Orphans[1])
+	}
+}
+
+func TestRelativeGlobalPathScopedToHomeAndListDetectsCollisions(t *testing.T) {
+	t.Parallel()
+
+	// Relative GlobalPath must resolve under Workspace.HomeDir, never process CWD.
+	cfg, err := supagents.NewConfig(map[string]supagents.TargetConfig{
+		"REL": {GlobalPath: ".reltool/agents", ProjectPath: ".reltool/agents"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	cwd := t.TempDir()
+	writeSrc(t, filepath.Join(home, ".agents", "supagents"), "agent.md", "---\nname: agent\nREL: {}\n---\nBody.\n")
+	ws := supagents.Workspace{Scope: supagents.ScopeGlobal, Config: cfg, CWD: cwd, HomeDir: home}
+	built, err := ws.Build(t.Context(), supagents.BuildOptions{Strict: true})
+	wantOut := filepath.Join(home, ".reltool", "agents", "agent.md")
+	if err != nil || !built.OK(true) || len(built.Written) != 1 || built.Written[0] != wantOut {
+		t.Fatalf("Build(relative GlobalPath) = (err=%v, written=%v, res=%+v), want %s", err, built.Written, built, wantOut)
+	}
+
+	// Workspace.List must report output collisions just like Build/Check/PlanClean.
+	colDir := t.TempDir()
+	sharedOut := filepath.Join(colDir, ".claude", "agents", "shared.md")
+	writeSrc(t, filepath.Join(colDir, ".agents", "supagents"), "one.md", "---\nname: one\nCLAUDE:\n  OUTPUT: "+sharedOut+"\n---\nOne.\n")
+	writeSrc(t, filepath.Join(colDir, ".agents", "supagents"), "two.md", "---\nname: two\nCLAUDE:\n  OUTPUT: "+sharedOut+"\n---\nTwo.\n")
+	listed, err := (supagents.Workspace{Scope: supagents.ScopeProject, CWD: colDir}).List(t.Context())
+	if err != nil || listed.OK(false) || len(listed.FatalErrors) == 0 || !errors.Is(listed.FatalErrors[0], supagents.ErrCollision) {
+		t.Fatalf("List(collision) = (err=%v, res=%+v), want ErrCollision", err, listed)
+	}
+
+	// Strict dry-run build still classifies Written/Unchanged for diff preview while keeping OK(true) == false.
+	warnDir := t.TempDir()
+	writeSrc(t, filepath.Join(warnDir, ".agents", "supagents"), "agent.md", "---\nname: agent\nCLAUDE: {}\nCLAUD: {}\n---\nBody.\n")
+	dryStrict, err := (supagents.Workspace{Scope: supagents.ScopeProject, CWD: warnDir}).Build(t.Context(), supagents.BuildOptions{DryRun: true, Strict: true})
+	if err != nil || dryStrict.OK(true) || len(dryStrict.Written) != 1 {
+		t.Fatalf("Build(DryRun+Strict+warning) = (err=%v, ok=%v, written=%v), want ok=false with 1 pending change", err, dryStrict.OK(true), dryStrict.Written)
+	}
+	if _, statErr := os.Stat(filepath.Join(warnDir, ".claude")); !os.IsNotExist(statErr) {
+		t.Fatalf("Build(DryRun+Strict) must not write files")
+	}
+
+	// Explicit --target for single-scope custom target must fail closed in unsupported scope.
+	projOnlyCfg, err := supagents.NewConfig(map[string]supagents.TargetConfig{
+		"LOCALONLY": {ProjectPath: ".localonly/agents"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (supagents.Workspace{Scope: supagents.ScopeGlobal, Config: projOnlyCfg, CWD: cwd, HomeDir: home, Targets: []string{"LOCALONLY"}}).Init(t.Context(), "reviewer", supagents.InitOptions{}); err == nil || !strings.Contains(err.Error(), "no global_path configured") {
+		t.Fatalf("Init(explicit project-only target in global scope) err = %v, want no global_path configured", err)
 	}
 }

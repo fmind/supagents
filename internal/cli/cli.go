@@ -16,7 +16,6 @@ import (
 	"github.com/urfave/cli/v3"
 
 	supagents "github.com/fmind/supagents/v7"
-	"github.com/fmind/supagents/v7/internal/fsutil"
 )
 
 const (
@@ -579,15 +578,16 @@ func prepare(c *cli.Command, stdin io.Reader, stdout, stderr io.Writer) (*runCon
 	if err != nil {
 		return nil, err
 	}
-	var resolvedSrc string
-	if rawSrc != "" {
-		resolvedSrc, err = fsutil.ExpandUser(rawSrc)
-		if err != nil {
+	effectiveDir, err := (supagents.Workspace{Scope: scope, CWD: cwd, SourceDir: rawSrc}).SourceRoot()
+	if err != nil {
+		if rawSrc != "" {
 			return nil, cli.Exit(fmt.Errorf("source directory cannot be expanded: %w", err), exitUsage)
 		}
-		if !filepath.IsAbs(resolvedSrc) {
-			resolvedSrc = filepath.Join(cwd, resolvedSrc)
-		}
+		return nil, cliError{code: "runtime_error", exitCode: exitFail, msg: fmt.Sprintf("cannot resolve source directory: %v", err)}
+	}
+	var resolvedSrc string
+	if rawSrc != "" {
+		resolvedSrc = effectiveDir
 	}
 	cfg, err := supagents.LoadConfig(rawCfg)
 	if err != nil {
@@ -599,13 +599,6 @@ func prepare(c *cli.Command, stdin io.Reader, stdout, stderr io.Writer) (*runCon
 			return nil, cli.Exit(err, exitUsage)
 		}
 		targets = rawTargets
-	}
-	effectiveDir := resolvedSrc
-	if effectiveDir == "" {
-		effectiveDir, err = (supagents.Workspace{Scope: scope, CWD: cwd}).SourceRoot()
-		if err != nil {
-			return nil, cliError{code: "runtime_error", exitCode: exitFail, msg: fmt.Sprintf("cannot resolve source directory: %v", err)}
-		}
 	}
 	absDir, err := filepath.Abs(effectiveDir)
 	if err != nil {

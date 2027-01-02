@@ -101,6 +101,29 @@ func targetConfinementRoot(scopeDir, outDir string) (string, error) {
 	return outDir, nil
 }
 
+func isPathWithinScope(path, scopeDir string) bool {
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return true
+	}
+	absScope, err := filepath.Abs(scopeDir)
+	if err != nil {
+		return true
+	}
+	if fsutil.IsWithin(absPath, absScope) {
+		return true
+	}
+	resolvedScope, err := fsutil.ResolvePath(scopeDir)
+	if err != nil {
+		return true
+	}
+	return fsutil.IsWithin(absPath, resolvedScope)
+}
+
+func allowSymlinkTargetDir(scope Scope, target TargetConfig, outDir, scopeDir string) bool {
+	return scope != ScopeProject || target.AllowSymlinkProjectDir || !isPathWithinScope(outDir, scopeDir)
+}
+
 func checkTargetDirScope(outDir, scopeDir string, allowSymlinkDir bool) *PathError {
 	escaped, err := fsutil.EscapesScope(outDir, scopeDir, false)
 	if err != nil {
@@ -157,7 +180,7 @@ func checkOutputDirective(
 	if err != nil {
 		return fmt.Sprintf("%s: invalid output path: %v", tname, err)
 	}
-	allowSymlinkDir := opts.scope != ScopeProject || opts.config.isExplicitProject(tname)
+	allowSymlinkDir := allowSymlinkTargetDir(opts.scope, target, targetDir, scopeDir)
 	if perr := checkTargetDirScope(targetDir, scopeDir, allowSymlinkDir); perr != nil {
 		if errors.Is(perr.Err, fsutil.ErrSymlink) {
 			return fmt.Sprintf("target %q refuses symlinked output directory: %s", tname, perr.Path)
@@ -179,6 +202,7 @@ func checkOutputDirective(
 
 func checkOutputPath(
 	outPath string,
+	target TargetConfig,
 	tname string,
 	opts resolvedOptions,
 	block *sources.TargetBlock,
@@ -198,7 +222,7 @@ func checkOutputPath(
 		return "", fmt.Sprintf("target %q output path resolves outside %s (%s)", tname, scopeDir, outPath)
 	}
 	rawParent, _ := splitRawParentBase(outPath)
-	if opts.scope == ScopeProject && (block.HasOutput || !opts.config.isExplicitProject(tname)) {
+	if opts.scope == ScopeProject && (block.HasOutput || !allowSymlinkTargetDir(opts.scope, target, rawParent, scopeDir)) {
 		link, err := fsutil.FindSymlinkUnder(rawParent, scopeDir)
 		if err != nil {
 			return "", fmt.Sprintf("%s: invalid output path: %v", tname, err)
@@ -270,7 +294,7 @@ func planSourcePaths(src *sources.Source, srcIndex int, opts resolvedOptions) []
 			src.Errors = appendUnique(src.Errors, fmt.Sprintf("%s: invalid output path: %v", tname, err))
 			continue
 		}
-		scopeDir, problem := checkOutputPath(outPath, tname, opts, block)
+		scopeDir, problem := checkOutputPath(outPath, target, tname, opts, block)
 		if problem != "" {
 			src.Errors = appendUnique(src.Errors, problem)
 			continue
@@ -343,7 +367,31 @@ func isNonEmptyStringNode(n *yaml.Node) bool {
 	return n != nil && n.Kind == yaml.ScalarNode && n.Tag == "!!str" && strings.TrimSpace(n.Value) != ""
 }
 
-func collectAndPlanPaths(ctx context.Context, opts resolvedOptions, requireExists bool) ([]*sources.Source, []string, []plannedPath, []PathError, error) {
+type plannedWorkspace struct {
+	rawSources   []*sources.Source
+	partialPaths []string
+	planned      []plannedPath
+	report       Report
+	inputs       *pathIndex
+}
+
+func planWorkspace(ctx context.Context, opts resolvedOptions, requireExists bool) (plannedWorkspace, error) {
+	rawSources, partialPaths, planned, fatal, err := collectAndPlanPaths(ctx, opts, requireExists)
+	if err != nil {
+		return plannedWorkspace{}, err
+	}
+	pubSources, plans := compilePlans(rawSources, planned)
+	inputs := buildInputIndex(pubSources, partialPaths, len(fatal) == 0)
+	return plannedWorkspace{
+		rawSources:   rawSources,
+		partialPaths: partialPaths,
+		planned:      planned,
+		report:       Report{Sources: pubSources, Plans: plans, FatalErrors: fatal},
+		inputs:       inputs,
+	}, nil
+}
+
+func collectAndPlanPaths(ctx context.Context, opts resolvedOptions, requireExists bool) ([]*sources.Source, []string, []plannedPath, []*PathError, error) {
 	explicit := opts.sourceDir != ""
 	var srcRoot string
 	var err error
@@ -352,12 +400,12 @@ func collectAndPlanPaths(ctx context.Context, opts resolvedOptions, requireExist
 	} else {
 		srcRoot, err = sourceRoot(opts.scope, opts.cwd, opts.homeDir)
 		if err != nil {
-			return nil, nil, nil, nil, PathError{Path: opts.cwd, Message: err.Error(), Err: err}
+			return nil, nil, nil, nil, &PathError{Path: opts.cwd, Message: err.Error(), Err: err}
 		}
 	}
 	scopeDir, err := scopeRootDir(opts.scope, opts.cwd, opts.homeDir)
 	if err != nil {
-		return nil, nil, nil, nil, PathError{Path: opts.cwd, Message: err.Error(), Err: err}
+		return nil, nil, nil, nil, &PathError{Path: opts.cwd, Message: err.Error(), Err: err}
 	}
 	collected, partialPaths, fatalErrors, err := sources.Collect(ctx, scopeDir, srcRoot, explicit, opts.config.knownSet(), requireExists)
 	if err != nil {
@@ -436,14 +484,14 @@ func buildInputIndex(pubSources []*Source, partialPaths []string, includePartial
 	return inputs
 }
 
-func checkPlanCollisions(plans []Plan, inputs *pathIndex, inspect func(Plan) (string, error)) []PathError {
+func checkPlanCollisions(plans []Plan, inputs *pathIndex, inspect func(Plan) (string, error)) []*PathError {
 	outputs := newPathIndex(len(plans))
 	isCaseInsensitiveOS := runtime.GOOS == "windows" || runtime.GOOS == "darwin"
-	var errs []PathError
+	var errs []*PathError
 	for _, plan := range plans {
 		resolved, err := fsutil.ResolvePath(plan.OutputPath)
 		if err != nil {
-			errs = append(errs, PathError{Path: plan.OutputPath, Message: err.Error(), Err: err})
+			errs = append(errs, &PathError{Path: plan.OutputPath, Message: err.Error(), Err: err})
 			continue
 		}
 		var (
@@ -462,7 +510,7 @@ func checkPlanCollisions(plans []Plan, inputs *pathIndex, inspect func(Plan) (st
 		}
 		outputs.add(resolved)
 		if problem != "" {
-			errs = append(errs, PathError{Path: plan.OutputPath, Message: problem, Err: cause})
+			errs = append(errs, &PathError{Path: plan.OutputPath, Message: problem, Err: cause})
 		}
 	}
 	return errs

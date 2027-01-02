@@ -55,7 +55,7 @@ func TestCLIHelpSnapshots(t *testing.T) {
 	for _, tc := range cases { //nolint:paralleltest // parent calls t.Setenv for deterministic help output
 		t.Run(tc.name, func(t *testing.T) {
 			var out, errBuf bytes.Buffer
-			code := cli.Run(t.Context(), tc.args, strings.NewReader(""), &out, &errBuf, "6.0.0")
+			code := cli.Run(t.Context(), tc.args, strings.NewReader(""), &out, &errBuf, testVersion)
 			if code != 0 || errBuf.Len() != 0 {
 				t.Fatalf("%v got (code=%d, stderr=%q), want exit 0 with empty stderr", tc.args, code, errBuf.String())
 			}

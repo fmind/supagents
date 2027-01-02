@@ -722,3 +722,37 @@ func TestResolvePathRejectsRegularFileTraversal(t *testing.T) {
 		}
 	}
 }
+
+func TestEscapesScopeChecksResolvedScope(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX symlinks")
+	}
+	base := t.TempDir()
+	realScope := filepath.Join(base, "real")
+	outside := filepath.Join(base, "outside")
+	if err := os.MkdirAll(filepath.Join(realScope, ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linkScope := filepath.Join(base, "link")
+	if err := os.Symlink(realScope, linkScope); err != nil {
+		t.Fatal(err)
+	}
+	escapeLink := filepath.Join(realScope, ".claude", "agents")
+	if err := os.Symlink(outside, escapeLink); err != nil {
+		t.Fatal(err)
+	}
+
+	resolvedReal, err := fsutil.ResolvePath(realScope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate := filepath.Join(resolvedReal, ".claude", "agents", "agent.md")
+	escaped, err := fsutil.EscapesScope(candidate, linkScope, false)
+	if err != nil || !escaped {
+		t.Fatalf("EscapesScope(%q, %q, false) = (%v, %v), want (true, nil)", candidate, linkScope, escaped, err)
+	}
+}

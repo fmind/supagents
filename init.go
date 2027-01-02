@@ -56,6 +56,11 @@ func (w Workspace) Init(ctx context.Context, name string, opts InitOptions) (Ini
 		}
 	} else {
 		selected = slices.Sorted(maps.Keys(resolved.targets))
+		for _, name := range selected {
+			if tc, ok := resolved.config.Target(name); ok && targetScopePath(tc, resolved.scope) == "" {
+				return InitResult{}, fmt.Errorf("target %q has no %s_path configured", name, resolved.scope)
+			}
+		}
 	}
 	effectiveDir, scopeDir, err := resolveInitDir(resolved)
 	if err != nil {

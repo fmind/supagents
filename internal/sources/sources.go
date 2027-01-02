@@ -92,7 +92,7 @@ type PathError struct {
 }
 
 // Error formats the diagnostic with its path prefix when available.
-func (e PathError) Error() string {
+func (e *PathError) Error() string {
 	if e.Path != "" {
 		return e.Path + ": " + e.Message
 	}
@@ -100,7 +100,7 @@ func (e PathError) Error() string {
 }
 
 // Unwrap returns the underlying error associated with this PathError.
-func (e PathError) Unwrap() error { return e.Err }
+func (e *PathError) Unwrap() error { return e.Err }
 
 // TargetBlock holds one target's parsed frontmatter overrides and directives.
 type TargetBlock struct {
@@ -108,16 +108,6 @@ type TargetBlock struct {
 	Output      string
 	HasOutput   bool
 	AppendBody  string
-}
-
-// Clone returns a deep copy of tb.
-func (tb *TargetBlock) Clone() *TargetBlock {
-	return &TargetBlock{
-		Frontmatter: frontmatter.CloneNode(tb.Frontmatter),
-		Output:      tb.Output,
-		HasOutput:   tb.HasOutput,
-		AppendBody:  tb.AppendBody,
-	}
 }
 
 // Source represents a parsed concrete subagent source (after resolving extends).
@@ -314,16 +304,27 @@ type cachedRaw struct {
 	extends []string
 }
 
-func parseSingle(path, root string, knownTargets map[string]bool, partial bool, allowedRoot string, scopeRoot *fsutil.ScopeRoot) (cachedRaw, error) {
+func validateFilename(base string, partial bool) error {
 	re := SourceFilenameRe
 	kind := "source"
 	if partial {
 		re = PartialFilenameRe
 		kind = "partial"
 	}
-	base := filepath.Base(path)
 	if !re.MatchString(base) {
-		return cachedRaw{}, &frontmatter.ParseError{Message: fmt.Sprintf("%s filename must match %s (got %q)", kind, re.String(), base)}
+		return &frontmatter.ParseError{Message: fmt.Sprintf("%s filename must match %s (got %q)", kind, re.String(), base)}
+	}
+	return nil
+}
+
+func parseSingle(path, root string, knownTargets map[string]bool, partial bool, allowedRoot string, scopeRoot *fsutil.ScopeRoot) (cachedRaw, error) {
+	kind := "source"
+	if partial {
+		kind = "partial"
+	}
+	base := filepath.Base(path)
+	if err := validateFilename(base, partial); err != nil {
+		return cachedRaw{}, err
 	}
 	rawText, err := readSourceFile(path, kind, partial, allowedRoot, scopeRoot)
 	if err != nil {
@@ -341,15 +342,6 @@ func parseSingle(path, root string, knownTargets map[string]bool, partial bool, 
 }
 
 func parseSingleText(path, base, relPath, rawText string, knownTargets map[string]bool, partial bool) (cachedRaw, error) {
-	re := SourceFilenameRe
-	kind := "source"
-	if partial {
-		re = PartialFilenameRe
-		kind = "partial"
-	}
-	if !re.MatchString(base) {
-		return cachedRaw{}, &frontmatter.ParseError{Message: fmt.Sprintf("%s filename must match %s (got %q)", kind, re.String(), base)}
-	}
 	fmText, body, err := frontmatter.Split(rawText)
 	if err != nil {
 		return cachedRaw{}, err
@@ -393,92 +385,381 @@ func parseSingleText(path, base, relPath, rawText string, knownTargets map[strin
 	return cachedRaw{src: src, extends: extendsList}, nil
 }
 
-func mergeBody(baseBody, childBody string, isPartial bool) (string, error) {
-	cStripped := strings.TrimSpace(childBody)
-	if strings.TrimSpace(baseBody) == "" {
-		if cStripped == "" {
-			return "", nil
-		}
-		return childBody, nil
+type bodyFolder struct {
+	before     []string
+	after      []string // stored inside-out; emit in reverse
+	beforeTail string   // up to len(BodySlot)-1 trailing bytes of before
+	afterHead  string   // up to len(BodySlot)-1 leading bytes of innermost after
+	hasSlot    bool
+	totalBytes int64
+}
+
+func prefixBytes(s string, n int) string {
+	if len(s) <= n {
+		return s
 	}
-	if !strings.Contains(baseBody, BodySlot) {
-		if cStripped == "" {
-			return baseBody, nil
+	return s[:n]
+}
+
+func suffixBytes(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[len(s)-n:]
+}
+
+func (f *bodyFolder) addBytes(n int) error {
+	f.totalBytes += int64(n)
+	slotBytes := int64(0)
+	if f.hasSlot {
+		slotBytes = int64(len(BodySlot))
+	}
+	if f.totalBytes+slotBytes > fsutil.MaxFileBytes {
+		return &frontmatter.ParseError{Message: fmt.Sprintf("merged body exceeds maximum size (%d bytes)", fsutil.MaxFileBytes)}
+	}
+	return nil
+}
+
+func (f *bodyFolder) pushBefore(s string) error {
+	if s == "" {
+		return nil
+	}
+	if err := f.addBytes(len(s)); err != nil {
+		return err
+	}
+	f.before = append(f.before, s)
+	const win = len(BodySlot) - 1
+	if len(s) >= win {
+		f.beforeTail = s[len(s)-win:]
+	} else {
+		f.beforeTail = suffixBytes(f.beforeTail+s, win)
+	}
+	return nil
+}
+
+func (f *bodyFolder) pushAfter(s string) error {
+	if s == "" {
+		return nil
+	}
+	if err := f.addBytes(len(s)); err != nil {
+		return err
+	}
+	f.after = append(f.after, s)
+	const win = len(BodySlot) - 1
+	if len(s) >= win {
+		f.afterHead = s[:win]
+	} else {
+		f.afterHead = prefixBytes(s+f.afterHead, win)
+	}
+	return nil
+}
+
+func (f *bodyFolder) trimBeforeRightNewlines() {
+	for len(f.before) > 0 {
+		last := f.before[len(f.before)-1]
+		trimmed := strings.TrimRight(last, "\n")
+		if trimmed == last {
+			break
 		}
-		return frontmatter.ComputeBody(baseBody, childBody), nil
+		f.totalBytes -= int64(len(last) - len(trimmed))
+		if trimmed != "" {
+			f.before[len(f.before)-1] = trimmed
+			break
+		}
+		f.before = f.before[:len(f.before)-1]
+	}
+	const win = len(BodySlot) - 1
+	var tail string
+	for _, s := range slices.Backward(f.before) {
+		if len(tail) >= win {
+			break
+		}
+		need := win - len(tail)
+		if len(s) > need {
+			s = s[len(s)-need:]
+		}
+		tail = s + tail
+	}
+	f.beforeTail = tail
+}
+
+func (f *bodyFolder) step(childBody string, isPartial bool) error {
+	cStripped := strings.TrimSpace(childBody)
+	if f.totalBytes == 0 && !f.hasSlot {
+		if cStripped == "" {
+			return nil
+		}
+		if left, right, ok := strings.Cut(childBody, BodySlot); ok {
+			f.hasSlot = true
+			if err := f.pushBefore(left); err != nil {
+				return err
+			}
+			return f.pushAfter(right)
+		}
+		return f.pushBefore(childBody)
+	}
+	if !f.hasSlot {
+		if cStripped == "" {
+			return nil
+		}
+		cTrimmed := strings.Trim(childBody, "\n")
+		f.trimBeforeRightNewlines()
+		if f.totalBytes > 0 {
+			if err := f.pushBefore("\n\n"); err != nil {
+				return err
+			}
+		}
+		if left, right, ok := strings.Cut(cTrimmed, BodySlot); ok {
+			f.hasSlot = true
+			if err := f.pushBefore(left); err != nil {
+				return err
+			}
+			return f.pushAfter(right)
+		}
+		return f.pushBefore(cTrimmed)
 	}
 	if cStripped == "" {
 		if !isPartial {
-			return "", &frontmatter.ParseError{Message: "body must contain non-whitespace content when partial uses {{BODY}}"}
+			return &frontmatter.ParseError{Message: "body must contain non-whitespace content when partial uses {{BODY}}"}
 		}
-		return baseBody, nil
+		return nil
 	}
 	cTrimmed := strings.Trim(childBody, "\n")
-	replacement := cTrimmed
-	if isPartial && !strings.Contains(childBody, BodySlot) {
-		replacement = cTrimmed + "\n\n" + BodySlot
+	if !isPartial {
+		f.hasSlot = false
+		return f.pushBefore(cTrimmed)
 	}
-	merged := strings.Trim(strings.Replace(baseBody, BodySlot, replacement, 1), "\n")
-	if isPartial && strings.Count(merged, BodySlot) > 1 {
-		return "", &frontmatter.ParseError{Message: "merged partial body may contain at most one {{BODY}} placeholder"}
+	const win = len(BodySlot) - 1
+	if left, right, ok := strings.Cut(cTrimmed, BodySlot); ok {
+		if strings.Contains(f.beforeTail+prefixBytes(left, win), BodySlot) ||
+			strings.Contains(suffixBytes(right, win)+f.afterHead, BodySlot) {
+			return &frontmatter.ParseError{Message: "merged partial body may contain at most one {{BODY}} placeholder"}
+		}
+		if err := f.pushBefore(left); err != nil {
+			return err
+		}
+		return f.pushAfter(right)
 	}
-	return merged, nil
+	if strings.Contains(f.beforeTail+prefixBytes(cTrimmed, win), BodySlot) {
+		return &frontmatter.ParseError{Message: "merged partial body may contain at most one {{BODY}} placeholder"}
+	}
+	if err := f.pushBefore(cTrimmed); err != nil {
+		return err
+	}
+	return f.pushBefore("\n\n")
 }
 
-// MergeSources combines base and child sources with child taking precedence.
-func MergeSources(base, child *Source, isPartial bool) (*Source, error) {
-	shared := frontmatter.MergeMappings(base.SharedFrontmatter, child.SharedFrontmatter)
-	mergedTargets := make(map[string]*TargetBlock, len(base.Targets)+len(child.Targets))
-	for k, v := range base.Targets {
-		if !child.DisabledTargets[k] {
-			mergedTargets[k] = v.Clone()
+func (f *bodyFolder) build() string {
+	size := int(f.totalBytes)
+	if f.hasSlot {
+		size += len(BodySlot)
+	}
+	var b strings.Builder
+	b.Grow(size)
+	for _, s := range f.before {
+		b.WriteString(s)
+	}
+	if f.hasSlot {
+		b.WriteString(BodySlot)
+	}
+	for _, s := range slices.Backward(f.after) {
+		b.WriteString(s)
+	}
+	return strings.Trim(b.String(), "\n")
+}
+
+type pendingTarget struct {
+	fm          *yaml.Node
+	builder     *frontmatter.MapBuilder
+	output      string
+	hasOutput   bool
+	appendRaw   string
+	appendParts []string
+	appendBytes int64
+}
+
+func (pt *pendingTarget) addAppend(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	if len(pt.appendParts) == 0 && pt.appendRaw == "" {
+		if int64(len(raw)) > fsutil.MaxFileBytes {
+			return &frontmatter.ParseError{Message: fmt.Sprintf("merged APPEND_BODY exceeds maximum size (%d bytes)", fsutil.MaxFileBytes)}
+		}
+		pt.appendRaw = raw
+		return nil
+	}
+	tail := strings.Trim(raw, "\n")
+	if tail == "" {
+		return nil
+	}
+	if len(pt.appendParts) == 0 {
+		head := strings.TrimRight(pt.appendRaw, "\n")
+		if head == "" {
+			if int64(len(tail)) > fsutil.MaxFileBytes {
+				return &frontmatter.ParseError{Message: fmt.Sprintf("merged APPEND_BODY exceeds maximum size (%d bytes)", fsutil.MaxFileBytes)}
+			}
+			pt.appendRaw = tail
+			return nil
+		}
+		pt.appendParts = []string{head}
+		pt.appendBytes = int64(len(head))
+		pt.appendRaw = ""
+	}
+	pt.appendBytes += 2 + int64(len(tail))
+	if pt.appendBytes > fsutil.MaxFileBytes {
+		return &frontmatter.ParseError{Message: fmt.Sprintf("merged APPEND_BODY exceeds maximum size (%d bytes)", fsutil.MaxFileBytes)}
+	}
+	pt.appendParts = append(pt.appendParts, tail)
+	return nil
+}
+
+func (pt *pendingTarget) buildAppend() string {
+	if len(pt.appendParts) == 0 {
+		return pt.appendRaw
+	}
+	var b strings.Builder
+	b.Grow(int(pt.appendBytes))
+	for i, part := range pt.appendParts {
+		if i > 0 {
+			b.WriteString("\n\n")
+		}
+		b.WriteString(part)
+	}
+	return b.String()
+}
+
+func applyMappingShallow(builder *frontmatter.MapBuilder, m *yaml.Node) {
+	if m == nil || m.Kind != yaml.MappingNode {
+		return
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		builder.Set(m.Content[i], m.Content[i+1])
+	}
+}
+
+func mergeTargetStep(active map[string]*pendingTarget, disabled map[string]bool, s *Source) error {
+	for k := range s.DisabledTargets {
+		delete(active, k)
+		disabled[k] = true
+	}
+	for _, tname := range slices.Sorted(maps.Keys(s.Targets)) {
+		blk := s.Targets[tname]
+		delete(disabled, tname)
+		pt, ok := active[tname]
+		if !ok {
+			fm := frontmatter.NewMapping()
+			pt = &pendingTarget{fm: fm, builder: frontmatter.NewMapBuilder(fm)}
+			active[tname] = pt
+		}
+		applyMappingShallow(pt.builder, blk.Frontmatter)
+		if blk.HasOutput {
+			pt.output = blk.Output
+			pt.hasOutput = true
+		}
+		if err := pt.addAppend(blk.AppendBody); err != nil {
+			return err
 		}
 	}
-	for tname, cblock := range child.Targets {
-		if bblock, exists := mergedTargets[tname]; exists {
-			appendBody := cblock.AppendBody
-			if bblock.AppendBody != "" {
-				appendBody = frontmatter.ComputeBody(bblock.AppendBody, cblock.AppendBody)
-			}
-			out := bblock.Output
-			hasOut := bblock.HasOutput
-			if cblock.HasOutput {
-				out = cblock.Output
-				hasOut = true
-			}
-			mergedTargets[tname] = &TargetBlock{
-				Frontmatter: frontmatter.MergeMappings(bblock.Frontmatter, cblock.Frontmatter),
-				Output:      out,
-				HasOutput:   hasOut,
-				AppendBody:  appendBody,
-			}
-		} else {
-			mergedTargets[tname] = cblock.Clone()
+	return nil
+}
+
+type foldedChain struct {
+	shared        *yaml.Node
+	active        map[string]*pendingTarget
+	sortedTargets []string
+	disabled      map[string]bool
+	body          bodyFolder
+}
+
+func foldChain(chain []*Source, leaf *Source, partial bool) (*foldedChain, error) {
+	shared := frontmatter.NewMapping()
+	sharedBuilder := frontmatter.NewMapBuilder(shared)
+	active := make(map[string]*pendingTarget)
+	disabled := make(map[string]bool)
+	var body bodyFolder
+
+	apply := func(s *Source, stepIsPartial bool) error {
+		applyMappingShallow(sharedBuilder, s.SharedFrontmatter)
+		if err := mergeTargetStep(active, disabled, s); err != nil {
+			return err
+		}
+		return body.step(s.Body, stepIsPartial)
+	}
+
+	for _, anc := range chain {
+		if err := apply(anc, true); err != nil {
+			return nil, err
 		}
 	}
-	body, err := mergeBody(base.Body, child.Body, isPartial)
+	if leaf != nil {
+		if err := apply(leaf, partial); err != nil {
+			return nil, err
+		}
+	}
+	if !partial && body.totalBytes == 0 && !body.hasSlot {
+		return nil, &frontmatter.ParseError{Message: "body must contain non-whitespace content"}
+	}
+
+	sortedTargets := slices.Sorted(maps.Keys(active))
+	nodes := make([]*yaml.Node, 0, 1+len(sortedTargets))
+	nodes = append(nodes, shared)
+	for _, tname := range sortedTargets {
+		nodes = append(nodes, active[tname].fm)
+	}
+	if err := frontmatter.ValidateNodes(frontmatter.MaxDepth, nodes...); err != nil {
+		return nil, &frontmatter.ParseError{Message: fmt.Sprintf("merged frontmatter invalid: %v", err)}
+	}
+	return &foldedChain{
+		shared:        shared,
+		active:        active,
+		sortedTargets: sortedTargets,
+		disabled:      disabled,
+		body:          body,
+	}, nil
+}
+
+// validateChain validates a partial ancestor chain in a single linear pass
+// without cloning YAML ASTs or allocating merged body strings.
+func validateChain(chain []*Source) error {
+	_, err := foldChain(chain, nil, true)
+	return err
+}
+
+// mergeChain folds chain and leaf in a single linear pass, cloning only the
+// winning YAML nodes and assembling the merged body strings once.
+func mergeChain(chain []*Source, leaf *Source) (*Source, error) {
+	folded, err := foldChain(chain, leaf, false)
 	if err != nil {
 		return nil, err
 	}
-	disabled := make(map[string]bool)
-	for k := range base.DisabledTargets {
-		if _, enabled := child.Targets[k]; !enabled {
-			disabled[k] = true
+	mergedTargets := make(map[string]*TargetBlock, len(folded.sortedTargets))
+	for _, tname := range folded.sortedTargets {
+		pt := folded.active[tname]
+		mergedTargets[tname] = &TargetBlock{
+			Frontmatter: frontmatter.CloneNode(pt.fm),
+			Output:      pt.output,
+			HasOutput:   pt.hasOutput,
+			AppendBody:  pt.buildAppend(),
 		}
 	}
-	for k := range child.DisabledTargets {
-		disabled[k] = true
+	var warnings, errs []string
+	for _, anc := range chain {
+		warnings = dedupStrings(warnings, anc.Warnings)
+		errs = dedupStrings(errs, anc.Errors)
 	}
+	warnings = dedupStrings(warnings, leaf.Warnings)
+	errs = dedupStrings(errs, leaf.Errors)
 	return &Source{
-		Path:              child.Path,
-		Name:              child.Name,
-		RelPath:           child.RelPath,
-		SharedFrontmatter: shared,
-		Body:              body,
+		Path:              leaf.Path,
+		Name:              leaf.Name,
+		RelPath:           leaf.RelPath,
+		SharedFrontmatter: frontmatter.CloneNode(folded.shared),
+		Body:              folded.body.build(),
 		Targets:           mergedTargets,
-		Warnings:          dedupStrings(base.Warnings, child.Warnings),
-		Errors:            dedupStrings(base.Errors, child.Errors),
-		DisabledTargets:   disabled,
+		Warnings:          warnings,
+		Errors:            errs,
+		DisabledTargets:   folded.disabled,
 	}, nil
 }
 

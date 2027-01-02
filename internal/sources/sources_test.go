@@ -2,12 +2,17 @@ package sources_test
 
 import (
 	"errors"
+	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
+	"time"
 
 	"github.com/fmind/supagents/v7/internal/frontmatter"
 	"github.com/fmind/supagents/v7/internal/fsutil"
@@ -277,10 +282,10 @@ func TestParseExtendsAndInheritedPartialError(t *testing.T) {
 
 func TestPathErrorAndExplicitSourceDirDiagnostics(t *testing.T) {
 	t.Parallel()
-	if got := (sources.PathError{Path: "/a/b", Message: "boom"}).Error(); got != "/a/b: boom" {
+	if got := (&sources.PathError{Path: "/a/b", Message: "boom"}).Error(); got != "/a/b: boom" {
 		t.Fatalf("PathError.Error() with path = %q", got)
 	}
-	if got := (sources.PathError{Message: "boom"}).Error(); got != "boom" {
+	if got := (&sources.PathError{Message: "boom"}).Error(); got != "boom" {
 		t.Fatalf("PathError.Error() without path = %q", got)
 	}
 
@@ -320,5 +325,236 @@ func TestPathErrorAndExplicitSourceDirDiagnostics(t *testing.T) {
 	sList, _, sPathErrs, sErr := sources.Collect(t.Context(), lockedParent, nested, true, testTargets, true)
 	if len(sList) != 0 || len(sPathErrs) != 0 || !errors.Is(sErr, os.ErrPermission) || strings.Contains(sErr.Error(), "does not exist") {
 		t.Fatalf("unreadable explicit source-dir parent got (%d, %+v, %v), want os.ErrPermission without 'does not exist'", len(sList), sPathErrs, sErr)
+	}
+}
+
+type streamingOversizedFS struct {
+	name      string
+	statSize  int64
+	readBytes int64
+}
+
+type streamingFile struct {
+	name      string
+	statSize  int64
+	remaining int64
+	readBytes *int64
+}
+
+type streamingFileInfo struct {
+	name string
+	size int64
+}
+
+func (i streamingFileInfo) Name() string       { return i.name }
+func (i streamingFileInfo) Size() int64        { return i.size }
+func (i streamingFileInfo) Mode() fs.FileMode  { return 0o600 }
+func (i streamingFileInfo) ModTime() time.Time { return time.Time{} }
+func (i streamingFileInfo) IsDir() bool        { return false }
+func (i streamingFileInfo) Sys() any           { return nil }
+
+type streamingDirEntry struct {
+	info streamingFileInfo
+}
+
+func (e streamingDirEntry) Name() string               { return e.info.name }
+func (e streamingDirEntry) IsDir() bool                { return false }
+func (e streamingDirEntry) Type() fs.FileMode          { return 0 }
+func (e streamingDirEntry) Info() (fs.FileInfo, error) { return e.info, nil }
+
+func (f *streamingFile) Stat() (fs.FileInfo, error) {
+	return streamingFileInfo{name: f.name, size: f.statSize}, nil
+}
+
+func (f *streamingFile) Read(p []byte) (int, error) {
+	if f.remaining <= 0 {
+		return 0, io.EOF
+	}
+	n := min(int64(len(p)), f.remaining)
+	for i := range n {
+		p[i] = 'a'
+	}
+	f.remaining -= n
+	*f.readBytes += n
+	return int(n), nil
+}
+
+func (f *streamingFile) Close() error { return nil }
+
+func (s *streamingOversizedFS) Open(name string) (fs.File, error) {
+	if name == s.name {
+		return &streamingFile{name: s.name, statSize: s.statSize, remaining: fsutil.MaxFileBytes + 4096, readBytes: &s.readBytes}, nil
+	}
+	return nil, fs.ErrNotExist
+}
+
+func (s *streamingOversizedFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	if name != "." {
+		return nil, fs.ErrNotExist
+	}
+	return []fs.DirEntry{streamingDirEntry{info: streamingFileInfo{name: s.name, size: s.statSize}}}, nil
+}
+
+func (s *streamingOversizedFS) Stat(name string) (fs.FileInfo, error) {
+	if name == s.name {
+		return streamingFileInfo{name: s.name, size: s.statSize}, nil
+	}
+	return nil, fs.ErrNotExist
+}
+
+func TestCollectFSBoundsSymlinksAndErrors(t *testing.T) {
+	t.Parallel()
+
+	// Huge reported size fails before reading any bytes.
+	hugeStat := &streamingOversizedFS{name: "big.md", statSize: fsutil.MaxFileBytes + 1}
+	_, fatal, err := sources.CollectFS(hugeStat, testTargets)
+	if err != nil || len(fatal) != 1 || !errors.Is(fatal[0], fsutil.ErrFileTooLarge) {
+		t.Fatalf("CollectFS(hugeStat) = (err=%v, fatal=%+v), want ErrFileTooLarge", err, fatal)
+	}
+	if hugeStat.readBytes != 0 {
+		t.Fatalf("CollectFS read %d bytes despite oversized Stat.Size", hugeStat.readBytes)
+	}
+
+	// Streaming file with unknown/zero Stat.Size stops reading at MaxFileBytes+1.
+	streamFS := &streamingOversizedFS{name: "stream.md", statSize: 0}
+	_, fatal, err = sources.CollectFS(streamFS, testTargets)
+	if err != nil || len(fatal) != 1 || !errors.Is(fatal[0], fsutil.ErrFileTooLarge) {
+		t.Fatalf("CollectFS(streamFS) = (err=%v, fatal=%+v), want ErrFileTooLarge", err, fatal)
+	}
+	if streamFS.readBytes > fsutil.MaxFileBytes+1 {
+		t.Fatalf("CollectFS read %d bytes (> MaxFileBytes+1)", streamFS.readBytes)
+	}
+
+	// Symlinked partial and symlinked source fail closed on fstest.MapFS (ReadLinkFS).
+	symMapFS := fstest.MapFS{
+		"target.md": &fstest.MapFile{Data: []byte("---\nCLAUDE: {}\n---\nBody.\n")},
+		"_link.md":  &fstest.MapFile{Mode: fs.ModeSymlink, Data: []byte("target.md")},
+		"leaf.md":   &fstest.MapFile{Data: []byte("---\nextends: _link\n---\nLeaf.\n")},
+	}
+	_, symFatal, symErr := sources.CollectFS(symMapFS, testTargets)
+	if symErr != nil || len(symFatal) == 0 || !strings.Contains(symFatal[0].Message, "symlinked partial") {
+		t.Fatalf("CollectFS(MapFS symlink partial) = (err=%v, fatal=%+v), want symlinked partial refusal", symErr, symFatal)
+	}
+
+	symSrcFS := fstest.MapFS{
+		"real.md": &fstest.MapFile{Data: []byte("---\nCLAUDE: {}\n---\nBody.\n")},
+		"link.md": &fstest.MapFile{Mode: fs.ModeSymlink, Data: []byte("real.md")},
+	}
+	_, symSrcFatal, symSrcErr := sources.CollectFS(symSrcFS, testTargets)
+	if symSrcErr != nil || len(symSrcFatal) != 1 || !errors.Is(symSrcFatal[0], fsutil.ErrSymlink) {
+		t.Fatalf("CollectFS(MapFS symlink source) = (err=%v, fatal=%+v), want ErrSymlink", symSrcErr, symSrcFatal)
+	}
+
+	// Real os.DirFS symlinked partial also fails closed.
+	if runtime.GOOS != "windows" {
+		dir := t.TempDir()
+		realFile := writeFile(t, dir, "real.md", "---\nCLAUDE: {}\n---\nReal.\n")
+		if err := os.Symlink(realFile, filepath.Join(dir, "_link.md")); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, dir, "leaf.md", "---\nextends: _link\n---\nLeaf.\n")
+		_, dirFatal, dirErr := sources.CollectFS(os.DirFS(dir), testTargets)
+		if dirErr != nil || len(dirFatal) == 0 || !strings.Contains(dirFatal[0].Message, "symlinked partial") {
+			t.Fatalf("CollectFS(os.DirFS symlink partial) = (err=%v, fatal=%+v), want symlinked partial refusal", dirErr, dirFatal)
+		}
+	}
+
+	// Invalid filename in CollectFS fails before reading bytes.
+	badNameFS := &streamingOversizedFS{name: "BAD.md", statSize: fsutil.MaxFileBytes + 1}
+	_, badNameFatal, badNameErr := sources.CollectFS(badNameFS, testTargets)
+	if badNameErr != nil || len(badNameFatal) != 1 || !strings.Contains(badNameFatal[0].Message, "filename must match") {
+		t.Fatalf("CollectFS(BAD.md) = (err=%v, fatal=%+v), want filename error", badNameErr, badNameFatal)
+	}
+
+	// Invalid UTF-8, missing partial, cycle, and directory .md entry in CollectFS.
+	errMapFS := fstest.MapFS{
+		"_a.md":    &fstest.MapFile{Data: []byte("---\nextends: _b\n---\n")},
+		"_b.md":    &fstest.MapFile{Data: []byte("---\nextends: _a\n---\n")},
+		"bad.md":   &fstest.MapFile{Data: []byte{0xff, 0xfe}},
+		"miss.md":  &fstest.MapFile{Data: []byte("---\nextends: _missing\n---\nBody.\n")},
+		"dir.md/x": &fstest.MapFile{Data: []byte("x")},
+	}
+	_, errFatal, errTop := sources.CollectFS(errMapFS, testTargets)
+	if errTop != nil || len(errFatal) != 4 {
+		t.Fatalf("CollectFS(errMapFS) = (err=%v, fatal=%+v), want 4 fatal errors", errTop, errFatal)
+	}
+}
+
+func TestPartialInheritanceBounds(t *testing.T) {
+	t.Parallel()
+
+	// Chain deeper than 64 partials must fail closed cleanly.
+	deepFS := fstest.MapFS{
+		"_p0.md": &fstest.MapFile{Data: []byte("---\nCLAUDE: {}\n---\n{{BODY}}\n")},
+	}
+	for i := 1; i <= 70; i++ {
+		name := fmt.Sprintf("_p%d.md", i)
+		parent := fmt.Sprintf("_p%d", i-1)
+		deepFS[name] = &fstest.MapFile{Data: []byte("---\nextends: " + parent + "\n---\n{{BODY}}\n")}
+	}
+	deepFS["leaf.md"] = &fstest.MapFile{Data: []byte("---\nextends: _p70\n---\nBody.\n")}
+	_, deepFatal, deepErr := sources.CollectFS(deepFS, testTargets)
+	if deepErr != nil || len(deepFatal) == 0 || !strings.Contains(deepFatal[0].Message, "depth") {
+		t.Fatalf("deep partial chain = (err=%v, fatal=%+v), want depth error", deepErr, deepFatal)
+	}
+
+	// Cumulative merged body exceeding MaxFileBytes must fail closed.
+	chunk := strings.Repeat("x", (fsutil.MaxFileBytes/3)+1024)
+	bigBodyFS := fstest.MapFS{
+		"_a.md":   &fstest.MapFile{Data: []byte("---\nCLAUDE: {}\n---\n" + chunk + "\n")},
+		"_b.md":   &fstest.MapFile{Data: []byte("---\nextends: _a\n---\n" + chunk + "\n")},
+		"_c.md":   &fstest.MapFile{Data: []byte("---\nextends: _b\n---\n" + chunk + "\n")},
+		"leaf.md": &fstest.MapFile{Data: []byte("---\nextends: _c\n---\n" + chunk + "\n")},
+	}
+	_, bodyFatal, bodyErr := sources.CollectFS(bigBodyFS, testTargets)
+	if bodyErr != nil || len(bodyFatal) == 0 || !strings.Contains(bodyFatal[0].Message, "maximum size") {
+		t.Fatalf("oversized merged body = (err=%v, fatal=%+v), want maximum size error", bodyErr, bodyFatal)
+	}
+
+	// Shallow wide fan-in exceeding 64 unique ancestors must fail closed cleanly.
+	wideFS := fstest.MapFS{}
+	refs := make([]string, 0, 66)
+	for i := range 66 {
+		name := fmt.Sprintf("_w%02d", i)
+		wideFS[name+".md"] = &fstest.MapFile{Data: []byte("---\nCLAUDE: {}\n---\n")}
+		refs = append(refs, name)
+	}
+	wideFS["leaf.md"] = &fstest.MapFile{Data: []byte("---\nextends: [" + strings.Join(refs, ", ") + "]\n---\nBody.\n")}
+	_, wideFatal, wideErr := sources.CollectFS(wideFS, testTargets)
+	if wideErr != nil || len(wideFatal) == 0 || !strings.Contains(wideFatal[0].Message, "ancestor count") {
+		t.Fatalf("wide fan-in partial DAG = (err=%v, fatal=%+v), want ancestor count error", wideErr, wideFatal)
+	}
+
+	// Single-parent fan-out and multi-parent 60-ancestor DAG over a large base body must merge linearly without OOM.
+	largeBase := strings.Repeat("b", 1<<20)
+	fanoutFS := fstest.MapFS{
+		"_empty.md": &fstest.MapFile{Data: []byte("---\n---\n")},
+		"_p00.md":   &fstest.MapFile{Data: []byte("---\nCLAUDE:\n  APPEND_BODY: note\n---\n{{BODY}}\n\n" + largeBase + "\n")},
+	}
+	for i := 1; i < 60; i++ {
+		fanoutFS[fmt.Sprintf("_p%02d.md", i)] = &fstest.MapFile{Data: []byte(fmt.Sprintf("---\nextends: _p%02d\n---\n{{BODY}}\n", i-1))}
+	}
+	for i := range 80 {
+		fanoutFS[fmt.Sprintf("_q%02d.md", i)] = &fstest.MapFile{Data: []byte("---\nextends: [_empty, _p59]\n---\n{{BODY}}\n")}
+	}
+	fanoutFS["leaf.md"] = &fstest.MapFile{Data: []byte("---\nextends: _q00\nname: leaf\n---\nMain.\n")}
+	fanoutSrcs, fanoutFatal, fanoutErr := sources.CollectFS(fanoutFS, testTargets)
+	if fanoutErr != nil || len(fanoutFatal) != 0 || len(fanoutSrcs) != 1 || !strings.HasPrefix(fanoutSrcs[0].Body, "Main.\n\n") || len(fanoutSrcs[0].Body) != len("Main.\n\n")+len(largeBase) {
+		t.Fatalf("fanout merge = (err=%v, fatal=%+v, srcs=%d)", fanoutErr, fanoutFatal, len(fanoutSrcs))
+	}
+}
+
+func TestCollectRejectsUNCSymlinkAgentsDirBeforeStat(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX symlink to UNC path")
+	}
+	repo := t.TempDir()
+	if err := os.Symlink("//attacker.example/share", filepath.Join(repo, ".agents")); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, err := sources.Collect(t.Context(), repo, filepath.Join(repo, ".agents", "supagents"), false, testTargets, false)
+	if err == nil || !errors.Is(err, fsutil.ErrUNCPath) {
+		t.Fatalf("Collect(.agents -> UNC) err = %v, want ErrUNCPath", err)
 	}
 }

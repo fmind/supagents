@@ -4,6 +4,7 @@
 // Use [Compile] for pure in-memory compilation over any [io/fs.FS], or configure
 // a [Workspace] for confined filesystem operations via [Workspace.Build],
 // [Workspace.Check], [Workspace.List], [Workspace.PlanClean], and [Workspace.Init].
-// All filesystem entry points accept a [context.Context] first and return concrete
-// results embedding [Report] with [Report.OK] and [Report.Diff].
+// Workspace methods accept a [context.Context] first; compilation and check
+// results embed [Report], and [BuildResult], [CheckResult], and [CleanPlan]
+// expose root-pinned [BuildResult.Diff], [CheckResult.Diff], and [CleanPlan.Diff].
 package supagents

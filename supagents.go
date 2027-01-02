@@ -23,7 +23,7 @@ type PathError struct {
 }
 
 // Error formats the diagnostic with its path prefix when available.
-func (e PathError) Error() string {
+func (e *PathError) Error() string {
 	if e.Path != "" {
 		return e.Path + ": " + e.Message
 	}
@@ -31,22 +31,22 @@ func (e PathError) Error() string {
 }
 
 // Unwrap returns the underlying error associated with this PathError.
-func (e PathError) Unwrap() error { return e.Err }
+func (e *PathError) Unwrap() error { return e.Err }
 
-func toPublicPathErrors(raw []sources.PathError) []PathError {
+func toPublicPathErrors(raw []*sources.PathError) []*PathError {
 	if len(raw) == 0 {
 		return nil
 	}
-	out := make([]PathError, len(raw))
+	out := make([]*PathError, len(raw))
 	for i, pe := range raw {
-		out[i] = PathError{Path: pe.Path, Message: pe.Message, Err: pe.Err}
+		out[i] = &PathError{Path: pe.Path, Message: pe.Message, Err: pe.Err}
 	}
 	return out
 }
 
 func convertCollectErr(err error) error {
-	if pe, ok := errors.AsType[sources.PathError](err); ok {
-		return PathError{Path: pe.Path, Message: pe.Message, Err: pe.Err}
+	if pe, ok := errors.AsType[*sources.PathError](err); ok {
+		return &PathError{Path: pe.Path, Message: pe.Message, Err: pe.Err}
 	}
 	return err
 }
@@ -104,8 +104,7 @@ type diffEntry struct {
 type Report struct {
 	Sources     []*Source
 	Plans       []Plan
-	FatalErrors []PathError
-	diffEntries map[string]diffEntry
+	FatalErrors []*PathError
 }
 
 // ErrorCount returns the total number of fatal and per-source errors.
@@ -121,11 +120,6 @@ func (r Report) WarningCount() int {
 // OK reports whether the operation completed without errors (or warnings when strict is true).
 func (r Report) OK(strict bool) bool {
 	return r.ErrorCount() == 0 && (!strict || r.WarningCount() == 0)
-}
-
-// Diff computes a root-pinned, ownership-verified unified diff for a planned or obsolete path.
-func (r Report) Diff(path string) (string, error) {
-	return diffFromEntries(r.diffEntries, path)
 }
 
 // Workspace configures a supagents compilation scope and target set.
@@ -150,8 +144,14 @@ type BuildOptions struct {
 // BuildResult aggregates writes, unchanged outputs, and diagnostics from [Workspace.Build].
 type BuildResult struct {
 	Report
-	Written   []string
-	Unchanged []string
+	Written     []string
+	Unchanged   []string
+	diffEntries map[string]diffEntry
+}
+
+// Diff computes a root-pinned, ownership-verified unified diff for a planned output path.
+func (r BuildResult) Diff(path string) (string, error) {
+	return diffFromEntries(r.diffEntries, path)
 }
 
 // CheckResult aggregates drift, obsolete outputs, and diagnostics from [Workspace.Check].
@@ -161,6 +161,7 @@ type CheckResult struct {
 	Unchanged         []string
 	Obsolete          []string
 	OrphanScanSkipped bool
+	diffEntries       map[string]diffEntry
 }
 
 // OK reports whether all outputs match with zero errors, drift, obsolete files, or strict warnings.
@@ -168,9 +169,16 @@ func (r CheckResult) OK(strict bool) bool {
 	return r.Report.OK(strict) && len(r.Changed) == 0 && len(r.Obsolete) == 0
 }
 
+// Diff computes a root-pinned, ownership-verified unified diff for a planned or obsolete path.
+func (r CheckResult) Diff(path string) (string, error) {
+	return diffFromEntries(r.diffEntries, path)
+}
+
 // Compile parses and renders all top-level sources and _*.md partials in fsys
 // without reading or writing the host filesystem.
 // A nil cfg uses [DefaultConfig]; empty targets compiles all configured targets.
+// In-memory compilation ignores OUTPUT directives and sets [Plan.OutputPath] to
+// the bare filename (name + suffix), so same-suffix targets share that value.
 func Compile(fsys fs.FS, cfg *Config, targets ...string) (Report, error) {
 	if cfg == nil {
 		cfg = DefaultConfig()
@@ -268,9 +276,10 @@ func (w Workspace) Check(ctx context.Context) (CheckResult, error) {
 		return CheckResult{}, err
 	}
 	res := CheckResult{
-		Report:    run.result.Report,
-		Changed:   run.result.Written,
-		Unchanged: run.result.Unchanged,
+		Report:      run.result.Report,
+		Changed:     run.result.Written,
+		Unchanged:   run.result.Unchanged,
+		diffEntries: run.result.diffEntries,
 	}
 	if res.ErrorCount() > 0 || res.WarningCount() > 0 {
 		res.OrphanScanSkipped = true
@@ -282,8 +291,8 @@ func (w Workspace) Check(ctx context.Context) (CheckResult, error) {
 	}
 	if scanErr != nil {
 		res.OrphanScanSkipped = true
-		res.FatalErrors = append(res.FatalErrors, *scanErr)
-		return res, nil //nolint:nilerr // per-path scan diagnostics belong in FatalErrors, not precondition error
+		res.FatalErrors = append(res.FatalErrors, scanErr)
+		return res, nil
 	}
 	res.Obsolete = orphans
 	if res.diffEntries == nil {
@@ -295,19 +304,19 @@ func (w Workspace) Check(ctx context.Context) (CheckResult, error) {
 	return res, nil
 }
 
-// List collects and plans all outputs without inspecting or modifying destination files.
+// List collects, plans, and collision-checks all outputs without inspecting or modifying destination files.
 // Pre-report failures return a non-nil error.
 func (w Workspace) List(ctx context.Context) (Report, error) {
 	resolved, err := resolveOpts(ctx, w, true, false)
 	if err != nil {
 		return Report{}, err
 	}
-	rawSources, _, planned, fatal, err := collectAndPlanPaths(ctx, resolved, false)
+	pw, err := planWorkspace(ctx, resolved, false)
 	if err != nil {
 		return Report{}, err
 	}
-	pubSources, plans := compilePlans(rawSources, planned)
-	return Report{Sources: pubSources, Plans: plans, FatalErrors: fatal}, nil
+	pw.report.FatalErrors = append(pw.report.FatalErrors, checkPlanCollisions(pw.report.Plans, pw.inputs, nil)...)
+	return pw.report, nil
 }
 
 func countSourceErrors(srcs []*Source) int {
@@ -439,18 +448,17 @@ func ensureDir(dir string) error {
 }
 
 func runBuild(ctx context.Context, opts resolvedOptions, requireExists bool) (buildRun, error) {
-	var res BuildResult
-	rawSources, partialPaths, planned, fatal, err := collectAndPlanPaths(ctx, opts, requireExists)
+	pw, err := planWorkspace(ctx, opts, requireExists)
 	if err != nil {
 		return buildRun{}, err
 	}
-	res.Sources, res.Plans = compilePlans(rawSources, planned)
-	res.FatalErrors = fatal
-	res.diffEntries = buildDiffEntries(res.Plans)
-	inputs := buildInputIndex(res.Sources, partialPaths, len(res.FatalErrors) == 0)
-	existing := validatePlans(&res, inputs)
-	if !res.OK(opts.strict) {
-		return buildRun{result: res, rawSources: rawSources, partialPaths: partialPaths, planned: planned}, nil
+	res := BuildResult{
+		Report:      pw.report,
+		diffEntries: buildDiffEntries(pw.report.Plans),
+	}
+	existing := validatePlans(&res, pw.inputs)
+	if res.ErrorCount() > 0 || (!opts.dryRun && !res.OK(opts.strict)) {
+		return buildRun{result: res, rawSources: pw.rawSources, partialPaths: pw.partialPaths, planned: pw.planned}, nil
 	}
 	for _, plan := range res.Plans {
 		if err := ctx.Err(); err != nil {
@@ -465,14 +473,14 @@ func runBuild(ctx context.Context, opts resolvedOptions, requireExists bool) (bu
 			continue
 		}
 		if err := ensureDir(plan.confinementRoot); err != nil {
-			res.FatalErrors = append(res.FatalErrors, PathError{Path: plan.OutputPath, Message: fmt.Sprintf("write failed: %v", err), Err: err})
+			res.FatalErrors = append(res.FatalErrors, &PathError{Path: plan.OutputPath, Message: fmt.Sprintf("write failed: %v", err), Err: err})
 			break
 		}
 		if _, err := fsutil.AtomicWriteInScope(plan.confinementRoot, plan.OutputPath, plan.Rendered, false, checkOwnedContent); err != nil {
-			res.FatalErrors = append(res.FatalErrors, PathError{Path: plan.OutputPath, Message: fmt.Sprintf("write failed: %v", err), Err: err})
+			res.FatalErrors = append(res.FatalErrors, &PathError{Path: plan.OutputPath, Message: fmt.Sprintf("write failed: %v", err), Err: err})
 			break
 		}
 		res.Written = append(res.Written, plan.OutputPath)
 	}
-	return buildRun{result: res, rawSources: rawSources, partialPaths: partialPaths, planned: planned}, nil
+	return buildRun{result: res, rawSources: pw.rawSources, partialPaths: pw.partialPaths, planned: pw.planned}, nil
 }

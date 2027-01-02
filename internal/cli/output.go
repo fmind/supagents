@@ -190,7 +190,7 @@ func writeTable(w io.Writer, headers []string, rows [][]string, toneFn func(row,
 	return writeOut(w, b.String())
 }
 
-func printPathError(stderr io.Writer, pe supagents.PathError, cc colorConfig) {
+func printPathError(stderr io.Writer, pe *supagents.PathError, cc colorConfig) {
 	if pe.Path == "" {
 		writeErr(stderr, fmt.Sprintf("%s: %s", style("ERROR", "red", stderr, cc), ttyText(stderr, pe.Message, cc)))
 		return
@@ -266,7 +266,7 @@ func nonNilSlice[T any](s []T) []T {
 	return s
 }
 
-func collectIssuesAndMappings(sources []*supagents.Source, fatal []supagents.PathError, plans []supagents.Plan) (warnings, errs []jsonIssue, mappings []jsonMapping) {
+func collectIssuesAndMappings(sources []*supagents.Source, fatal []*supagents.PathError, plans []supagents.Plan) (warnings, errs []jsonIssue, mappings []jsonMapping) {
 	warnings = make([]jsonIssue, 0)
 	errs = make([]jsonIssue, 0, len(fatal))
 	for _, src := range sources {

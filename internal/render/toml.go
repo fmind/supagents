@@ -8,6 +8,8 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 	"go.yaml.in/yaml/v4"
+
+	"github.com/fmind/supagents/v7/internal/frontmatter"
 )
 
 // EncodeTOMLWithBody converts mapping directly to a Go map, sets bodyKey to body
@@ -19,6 +21,9 @@ func EncodeTOMLWithBody(mapping *yaml.Node, bodyKey, body string) (string, error
 	} else {
 		if mapping.Kind != yaml.MappingNode {
 			return "", errors.New("top-level TOML value must be a mapping")
+		}
+		if err := frontmatter.ValidateNode(mapping, frontmatter.MaxDepth); err != nil {
+			return "", err
 		}
 		var err error
 		val, err = yamlMappingToGo(mapping)

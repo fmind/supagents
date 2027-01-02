@@ -90,8 +90,18 @@ func Split(text string) (frontmatterYAML, body string, err error) {
 
 // ValidateNode rejects YAML aliases, nesting deeper than maxDepth, and node counts above MaxNodes.
 func ValidateNode(n *yaml.Node, maxDepth int) error {
+	return ValidateNodes(maxDepth, n)
+}
+
+// ValidateNodes validates depth, aliases, scalar keys, and cumulative MaxNodes across nodes.
+func ValidateNodes(maxDepth int, nodes ...*yaml.Node) error {
 	count := 0
-	return validateNodeDepth(n, 0, maxDepth, &count)
+	for _, n := range nodes {
+		if err := validateNodeDepth(n, 0, maxDepth, &count); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func canonicalScalarKey(k *yaml.Node) (string, error) {

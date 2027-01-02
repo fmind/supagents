@@ -22,9 +22,18 @@ type CleanPlan struct {
 	orphanRoots map[string]string
 }
 
-// HasBlockers reports whether any fatal error, source error, or source warning blocks cleanup.
-func (p CleanPlan) HasBlockers() bool {
-	return !p.OK(true)
+// OK reports whether cleanup can proceed without fatal errors, source errors, or source warnings.
+func (p CleanPlan) OK() bool {
+	return p.Report.OK(true)
+}
+
+// Diff computes a root-pinned, ownership-verified deletion diff for an orphaned path.
+func (p CleanPlan) Diff(path string) (string, error) {
+	root := p.orphanRoots[path]
+	if root == "" {
+		return "", fmt.Errorf("no confinement root recorded for %s", path)
+	}
+	return render.OutputDiffInScope(root, path, "", checkOwnedContent)
 }
 
 // Unlink re-verifies the ownership marker on path and removes it through the
@@ -35,14 +44,20 @@ func (p CleanPlan) Unlink(ctx context.Context, path string) error {
 	}
 	root := p.orphanRoots[path]
 	if root == "" {
-		return fmt.Errorf("no confinement root recorded for %s", path)
+		return &PathError{Path: path, Message: "no confinement root recorded", Err: os.ErrInvalid}
 	}
-	return fsutil.RemoveCheckedRegularInScope(root, path, checkOwnedContent)
+	if err := fsutil.RemoveCheckedRegularInScope(root, path, checkOwnedContent); err != nil {
+		return &PathError{Path: path, Message: err.Error(), Err: err}
+	}
+	return nil
 }
 
 // Clean removes every orphan in p in order, stopping on the first error.
 func (p CleanPlan) Clean(ctx context.Context) ([]string, error) {
-	if p.HasBlockers() {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !p.OK() {
 		return nil, errors.New("cannot clean while blockers exist")
 	}
 	removed := make([]string, 0, len(p.Orphans))
@@ -63,25 +78,22 @@ func (w Workspace) PlanClean(ctx context.Context) (CleanPlan, error) {
 	if err != nil {
 		return CleanPlan{}, err
 	}
-	rawSources, partialPaths, planned, fatal, err := collectAndPlanPaths(ctx, resolved, true)
+	pw, err := planWorkspace(ctx, resolved, true)
 	if err != nil {
 		return CleanPlan{}, err
 	}
-	pubSources, plans := compilePlans(rawSources, planned)
-	inputs := buildInputIndex(pubSources, partialPaths, len(fatal) == 0)
-	fatal = append(fatal, checkPlanCollisions(plans, inputs, nil)...)
-	report := Report{Sources: pubSources, Plans: plans, FatalErrors: fatal}
-	plan := CleanPlan{Report: report}
-	if plan.HasBlockers() {
+	pw.report.FatalErrors = append(pw.report.FatalErrors, checkPlanCollisions(pw.report.Plans, pw.inputs, nil)...)
+	plan := CleanPlan{Report: pw.report}
+	if !plan.OK() {
 		return plan, nil
 	}
-	orphans, orphanRoots, scanErr, ctxErr := scanOrphans(ctx, rawSources, partialPaths, planned, resolved)
+	orphans, orphanRoots, scanErr, ctxErr := scanOrphans(ctx, pw.rawSources, pw.partialPaths, pw.planned, resolved)
 	if ctxErr != nil {
 		return CleanPlan{}, ctxErr
 	}
 	if scanErr != nil {
-		plan.FatalErrors = []PathError{*scanErr}
-		return plan, nil //nolint:nilerr // per-path scan diagnostics belong in FatalErrors, not precondition error
+		plan.FatalErrors = append(plan.FatalErrors, scanErr)
+		return plan, nil
 	}
 	plan.Orphans = orphans
 	plan.orphanRoots = orphanRoots
@@ -160,7 +172,7 @@ func scanOrphans(ctx context.Context, rawSources []*sources.Source, partialPaths
 		if err != nil {
 			return nil, nil, &PathError{Path: targetScopePath(tc, opts.scope), Message: err.Error(), Err: err}, nil
 		}
-		allowSymlinkDir := opts.scope != ScopeProject || opts.config.isExplicitProject(tname)
+		allowSymlinkDir := allowSymlinkTargetDir(opts.scope, tc, outDir, scopeDir)
 		if scanErr := scanTargetDir(outDir, tc, scopeDir, expected, orphans, orphanRoots, allowSymlinkDir); scanErr != nil {
 			return nil, nil, scanErr, nil
 		}

@@ -180,6 +180,20 @@ func TestEncodeTOMLBoundaries(t *testing.T) {
 	if _, err := render.EncodeTOMLWithBody(badUTF8, "body", "x\n"); err == nil || !strings.Contains(err.Error(), "UTF-8") {
 		t.Fatalf("expected invalid UTF-8 error, got %v", err)
 	}
+
+	// Deeply nested YAML node constructed in memory must still be rejected by EncodeTOMLWithBody.
+	deep := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "leaf"}
+	for range frontmatter.MaxDepth + 5 {
+		deep = &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Content: []*yaml.Node{deep}}
+	}
+	deepMap := &yaml.Node{
+		Kind:    yaml.MappingNode,
+		Tag:     "!!map",
+		Content: []*yaml.Node{frontmatter.StringNode("deep"), deep},
+	}
+	if _, err := render.EncodeTOMLWithBody(deepMap, "body", "x\n"); err == nil || !strings.Contains(err.Error(), "depth") {
+		t.Fatalf("expected depth error from EncodeTOMLWithBody, got %v", err)
+	}
 }
 
 func TestEncodeTOMLMultilineQuotes(t *testing.T) {

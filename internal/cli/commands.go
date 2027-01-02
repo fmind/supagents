@@ -24,14 +24,14 @@ func collectDiffs(
 	ctx *runContext,
 	paths []string,
 	diffFn func(path string) (string, error),
-	fatal *[]supagents.PathError,
+	fatal *[]*supagents.PathError,
 ) (map[string]string, []string) {
 	diffsMap := make(map[string]string, len(paths))
 	var ordered []string
 	for _, path := range paths {
 		d, err := diffFn(path)
 		if err != nil {
-			*fatal = append(*fatal, supagents.PathError{Path: path, Message: err.Error(), Err: err})
+			*fatal = append(*fatal, &supagents.PathError{Path: path, Message: err.Error(), Err: err})
 			if !ctx.asJSON {
 				writeErr(ctx.stderr, fmt.Sprintf("%s Could not preview %s: %s", style("ERROR", "red", ctx.stderr, ctx.color), ttyText(ctx.stderr, path, ctx.color), ttyText(ctx.stderr, err.Error(), ctx.color)))
 			}
@@ -58,7 +58,7 @@ func diffPathsFor(plans []supagents.Plan, changed, obsolete []string) []string {
 	return paths
 }
 
-func reportFatalAndSourceIssues(ctx *runContext, sources []*supagents.Source, fatal []supagents.PathError) {
+func reportFatalAndSourceIssues(ctx *runContext, sources []*supagents.Source, fatal []*supagents.PathError) {
 	if ctx.asJSON {
 		return
 	}
@@ -70,12 +70,21 @@ func reportFatalAndSourceIssues(ctx *runContext, sources []*supagents.Source, fa
 
 func preReportError(ctx *runContext, err error) error {
 	if !ctx.asJSON {
-		if pe, ok := errors.AsType[supagents.PathError](err); ok {
+		if pe, ok := errors.AsType[*supagents.PathError](err); ok {
 			printPathError(ctx.stderr, pe, ctx.color)
 			return cli.Exit("", exitFail)
 		}
 	}
 	return cliError{code: classifyErrorCode(err), exitCode: exitFail, msg: err.Error()}
+}
+
+func hasSourceIssues(sources []*supagents.Source) bool {
+	for _, src := range sources {
+		if len(src.Errors) > 0 || len(src.Warnings) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func runBuild(goCtx context.Context, ctx *runContext, dryRun, wantDiff, strict, verbose bool) error {
@@ -133,7 +142,11 @@ func runCheck(goCtx context.Context, ctx *runContext, wantDiff, strict, verbose 
 		diffsMap, orderedDiffs = collectDiffs(ctx, paths, res.Diff, &res.FatalErrors)
 	}
 	if res.OrphanScanSkipped && !ctx.asJSON {
-		writeErr(ctx.stderr, "Orphan scan skipped: resolve source errors or warnings to determine ownership.")
+		if hasSourceIssues(res.Sources) {
+			writeErr(ctx.stderr, "Orphan scan skipped: resolve source errors or warnings to determine ownership.")
+		} else {
+			writeErr(ctx.stderr, "Orphan scan skipped: resolve errors above to determine ownership.")
+		}
 	}
 	failed := !res.OK(strict)
 	if ctx.asJSON {
@@ -312,7 +325,11 @@ func reportCleanBlockers(ctx *runContext, plan supagents.CleanPlan) error {
 	for _, pe := range plan.FatalErrors {
 		printPathError(ctx.stderr, pe, ctx.color)
 	}
-	writeErr(ctx.stderr, style("ERROR", "red", ctx.stderr, ctx.color)+": cannot clean while sources have errors or warnings. Run 'supagents check --strict' to inspect and resolve issues.")
+	reason := "cannot clean while errors exist."
+	if hasSourceIssues(plan.Sources) {
+		reason = "cannot clean while sources have errors or warnings."
+	}
+	writeErr(ctx.stderr, style("ERROR", "red", ctx.stderr, ctx.color)+": "+reason+" Run 'supagents check --strict' to inspect and resolve issues.")
 	return cli.Exit("", exitFail)
 }
 
@@ -321,7 +338,7 @@ func runClean(goCtx context.Context, ctx *runContext, dryRun, yes, noInput bool)
 	if err != nil {
 		return preReportError(ctx, err)
 	}
-	if plan.HasBlockers() {
+	if !plan.OK() {
 		return reportCleanBlockers(ctx, plan)
 	}
 	if len(plan.Orphans) > 0 && !dryRun && ctx.scope == supagents.ScopeGlobal && !ctx.explicitScope && !yes {
@@ -333,24 +350,33 @@ func runClean(goCtx context.Context, ctx *runContext, dryRun, yes, noInput bool)
 			return cli.Exit("", exitFail)
 		}
 	}
-	processed := make([]string, 0, len(plan.Orphans))
-	var cleanErrs []jsonIssue
-	var firstErr error
-	for _, p := range plan.Orphans {
-		if err := goCtx.Err(); err != nil {
-			return err
-		}
-		if !dryRun {
-			if err := plan.Unlink(goCtx, p); err != nil {
+	var (
+		processed []string
+		cleanErrs []jsonIssue
+		firstErr  error
+	)
+	if dryRun {
+		processed = plan.Orphans
+	} else {
+		var cleanErr error
+		processed, cleanErr = plan.Clean(goCtx)
+		if cleanErr != nil {
+			if goCtx.Err() != nil {
+				return cleanErr
+			}
+			firstErr = cleanErr
+			if pe, ok := errors.AsType[*supagents.PathError](cleanErr); ok {
 				if !ctx.asJSON {
-					writeErr(ctx.stderr, fmt.Sprintf("%s %s: %s", style("ERROR", "red", ctx.stderr, ctx.color), ttyText(ctx.stderr, p, ctx.color), ttyText(ctx.stderr, err.Error(), ctx.color)))
+					printPathError(ctx.stderr, pe, ctx.color)
 				}
-				firstErr = err
-				cleanErrs = append(cleanErrs, jsonIssue{Source: p, Message: err.Error()})
-				break
+				cleanErrs = append(cleanErrs, jsonIssue{Source: pe.Path, Message: pe.Message})
+			} else {
+				if !ctx.asJSON {
+					writeErr(ctx.stderr, fmt.Sprintf("%s: %s", style("ERROR", "red", ctx.stderr, ctx.color), ttyText(ctx.stderr, cleanErr.Error(), ctx.color)))
+				}
+				cleanErrs = append(cleanErrs, jsonIssue{Message: cleanErr.Error()})
 			}
 		}
-		processed = append(processed, p)
 	}
 	if err := emitCleanOutput(ctx, processed, cleanErrs, firstErr, dryRun); err != nil {
 		return err
