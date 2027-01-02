@@ -57,7 +57,6 @@ supagents check --scope project --strict
 - **Respect ownership markers**: Never add a generated marker comment to a handwritten file without migrating it into the source first.
 - **Preview deletions first**: Run `supagents clean --dry-run` before authorized removal, and pass `--scope global` or `--yes` for auto-detected global orphans.
 - **No implicit safety parity**: Supagents passes target metadata verbatim without translating tools or enforcing runtime permissions.
-- **Keep chezmoi sources clean**: Compile into chezmoi source directories with `--scope project` and deploy with chezmoi instead of writing directly to home.
 
 ## Documentation
 

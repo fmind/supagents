@@ -1,6 +1,5 @@
 # yaml-language-server: $schema=https://www.schemastore.org/lefthook.json
 # Docs: https://lefthook.dev/configuration/
-
 glob_matcher: doublestar
 output: [summary, failure, execution_out]
 pre-commit:

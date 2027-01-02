@@ -6,25 +6,28 @@
 
 [![CI](https://github.com/fmind/supagents/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/fmind/supagents/actions/workflows/ci.yml) [![Go Reference](https://pkg.go.dev/badge/github.com/fmind/supagents/v7.svg)](https://pkg.go.dev/github.com/fmind/supagents/v7) [![Release](https://img.shields.io/github/v/release/fmind/supagents)](https://github.com/fmind/supagents/releases/latest) [![Go Version](https://img.shields.io/github/go-mod/go-version/fmind/supagents)](go.mod) [![License: MIT](https://img.shields.io/badge/license-MIT-174EA6)](LICENSE)
 
-Maintain shared subagent instructions across **13 AI coding tools** from one canonical Git source.
+Maintain shared subagent instructions across **13 AI coding tools** from one Git source.
 
-Compile Markdown role definitions into native Markdown or TOML configs while keeping every tool's native settings explicit.
+Compile Markdown roles into native Markdown or TOML configs with explicit tool settings.
 
 ```mermaid
 mindmap
   root((supagents))
     Sources
-      Roles .agents/supagents
-      Partials _*.md
-      Optional config.yaml
+      Roles
+      Partials
+      config.yaml
     Commands
       init
       build
       check
-      list and clean
+      list
+      clean
     Outputs
-      11 Markdown harnesses
-      Codex and Vibe TOML
+      Tools
+      Metadata
+      Permissions
+      Instructions
     Safety
       Offline static binary
       Ownership markers
@@ -33,10 +36,10 @@ mindmap
 
 ## Features
 
-- **One source, 13 harnesses**: Generate configs for Antigravity, Claude Code, Codex, Copilot, Cursor, Factory Droid, Gemini CLI, Grok Build, Kilo Code, Kiro, OpenCode, Pi, and Mistral Vibe.
-- **Explicit native settings**: Merge shared frontmatter with per-target overrides and pass the Markdown body verbatim with **no lossy translation**.
-- **Reusable partials**: Factor shared blocks into `_*.md` partials with post-order `extends` and `TARGET: false` opt-outs.
-- **Offline, safe, and CI-ready**: Run a static Go binary with zero model calls, ownership markers, atomic writes, diff previews, strict checks, and JSON output.
+- **One source, 13 tools**: Generate native configs for all 13 harnesses listed below.
+- **Native settings**: Merge shared metadata with overrides, passing bodies verbatim.
+- **Reusable partials**: Share `_*.md` blocks with `extends` and `TARGET: false` opt-outs.
+- **Offline and CI-ready**: Static binary with markers, atomic writes, diffs, and JSON.
 
 ## Install
 
@@ -51,16 +54,20 @@ scoop bucket add fmind https://github.com/fmind/scoop-bucket
 scoop install fmind/supagents
 ```
 
-On macOS, allow unsigned binaries in _System Settings > Privacy & Security_ or run `xattr -dr com.apple.quarantine "$(brew --prefix)/Caskroom/supagents"`.
+On macOS, allow unsigned binaries in _Privacy & Security_ or clear quarantine:
 
-Or install via `mise`, Go, Linux packages (`.deb`, `.rpm`, `.apk`, `.pkg.tar.zst` with shell completions), or a static archive from [GitHub Releases](https://github.com/fmind/supagents/releases/latest):
+```bash
+xattr -dr com.apple.quarantine "$(brew --prefix)/Caskroom/supagents"
+```
+
+Or use `mise`, Go, `.deb`/`.rpm`/`.apk`/`.pkg.tar.zst`, or [GitHub Releases](https://github.com/fmind/supagents/releases/latest):
 
 ```bash
 mise use -g github:fmind/supagents
 go install github.com/fmind/supagents/v7/cmd/supagents@latest
 ```
 
-You can also embed the compiler as a Go library via `github.com/fmind/supagents/v7` ([Go Reference](https://pkg.go.dev/github.com/fmind/supagents/v7)).
+Embed the Go library via `github.com/fmind/supagents/v7` ([Go Reference](https://pkg.go.dev/github.com/fmind/supagents/v7)).
 
 ## Usage
 
@@ -88,14 +95,16 @@ CODEX:
   sandbox_mode: read-only
 ---
 
-Read the assigned files and requirements. Return findings with file and line references, evidence, and unresolved gaps. Do not implement fixes or delegate further work.
+Read the assigned files. Report findings with line evidence. Do not edit or delegate.
 ```
 
 The build writes `.claude/agents/reviewer.md` and `.codex/agents/reviewer.toml`.
 
-The [complete reviewer example](examples/reviewer.md) configures all 13 targets so you can keep only the ones you use.
+See the [complete reviewer example](examples/reviewer.md) for all 13 target blocks.
 
-Only declared target blocks produce outputs. `OUTPUT` overrides a path within scope, and `--allow-custom-output` widens past the target directory while staying confined to scope.
+Only declared target blocks emit files.
+
+Use `OUTPUT` within scope, or `--allow-custom-output` beyond the target directory.
 
 ### Commands
 
@@ -108,7 +117,7 @@ Only declared target blocks produce outputs. `OUTPUT` overrides a path within sc
 | `clean`            | Remove obsolete files bearing ownership markers               | `-n`/`--dry-run`, `-y`/`--yes`, `--no-input`, `--allow-custom-output` |
 | `completion SHELL` | Print completion scripts for `bash`, `zsh`, `fish`, or `pwsh` | `-h`/`--help`                                                         |
 
-In CI, `supagents check --scope project --strict` exits `1` on drift, missing or obsolete outputs, or warnings without modifying files.
+In CI, `supagents check --scope project --strict` exits `1` on drift or warnings.
 
 Run `supagents <command> --help` for full flags and scope options.
 
@@ -132,7 +141,7 @@ Run `supagents <command> --help` for full flags and scope options.
 
 ### Partials and config
 
-Factor shared target settings and output contracts into underscore-prefixed partials (`_*.md`), then reference them with `extends: _readonly`:
+Factor shared settings into `_*.md` partials, then include them with `extends: _readonly`:
 
 ```markdown
 ---
@@ -148,9 +157,13 @@ CLAUDE:
 Return findings with file:line evidence.
 ```
 
-Override defaults or define custom targets (including project-only targets and `required_fields`) in `$XDG_CONFIG_HOME/supagents/config.yaml` (defaulting to `~/.config/supagents/config.yaml`).
+Override defaults or add custom targets in `$XDG_CONFIG_HOME/supagents/config.yaml`.
 
-For chezmoi repositories, pass `--scope`, `--source-dir`, and `--config` (or `SUPAGENTS_SCOPE`, `SUPAGENTS_SOURCE_DIR`, and `SUPAGENTS_CONFIG`):
+Custom targets support project-only paths and `required_fields`.
+
+The default config path is `~/.config/supagents/config.yaml`.
+
+For chezmoi repos, pass `--scope`, `--source-dir`, and `--config` (or `SUPAGENTS_*` env):
 
 ```bash
 supagents build --scope project --source-dir dot_agents/supagents --config supagents.yaml
@@ -158,14 +171,14 @@ supagents build --scope project --source-dir dot_agents/supagents --config supag
 
 ### Plugin and hooks
 
-Install the standalone [/supagents skill](skills/supagents/SKILL.md) with the GitHub CLI or [Agent Plugins 1.0](https://agent-plugins.org/) manifest ([plugin.json](plugin.json)):
+Install the [/supagents skill](skills/supagents/SKILL.md) via `gh` or the [Agent Plugins 1.0](https://agent-plugins.org/) manifest ([plugin.json](plugin.json)):
 
 ```bash
 gh skill install fmind/supagents supagents
 copilot plugin install fmind/supagents
 ```
 
-Or add the Go pre-commit hook to `.pre-commit-config.yaml` (pin `rev` to the latest release tag):
+Or add the pre-commit hook to `.pre-commit-config.yaml` (pin `rev` to the latest tag):
 
 ```yaml
 repos:
@@ -189,17 +202,17 @@ repos:
 
 ## AI Agents
 
-- **Skill and plugin**: Install [skills/supagents/SKILL.md](skills/supagents/SKILL.md) via `gh skill install fmind/supagents supagents`, or load [plugin.json](plugin.json).
-- **CLI and SDK**: Use `supagents --help` or `go doc github.com/fmind/supagents/v7` ([pkg.go.dev](https://pkg.go.dev/github.com/fmind/supagents/v7)).
+- **Skill**: Install [SKILL.md](skills/supagents/SKILL.md) with `gh skill install fmind/supagents supagents`, or load [plugin.json](plugin.json).
+- **CLI and SDK**: Use `supagents --help` or `go doc github.com/fmind/supagents/v7`.
 - **Specs and rules**: Read [claims/README.md](claims/README.md) (`claims/json/`) and contributor [AGENTS.md](AGENTS.md).
 
 ## Security
 
 Supagents **fails closed** on YAML aliases, escaping symlinks, collisions, and unowned files.
 
-It writes through `os.OpenRoot` with ownership markers, atomic rename, and explicit global cleanup confirmation.
+Writes use `os.OpenRoot`, ownership markers, atomic rename, and global clean consent.
 
-Browse [claims/README.md](claims/README.md) for committed black-box living specifications, and report vulnerabilities via the [security policy](https://github.com/fmind/supagents/security/policy).
+See [claims/README.md](claims/README.md) for specs and the [security policy](https://github.com/fmind/supagents/security/policy) to report issues.
 
 ## License
 

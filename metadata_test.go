@@ -116,8 +116,8 @@ func TestRepoMaintainerSkills(t *testing.T) {
 		}
 	}
 	slices.Sort(names)
-	if !slices.Equal(names, []string{"harnesses", "release"}) {
-		t.Fatalf(".agents/skills dirs = %v, want [harnesses release]", names)
+	if !slices.Equal(names, []string{"harnesses"}) {
+		t.Fatalf(".agents/skills dirs = %v, want [harnesses]", names)
 	}
 	for _, name := range names {
 		assertSkillContract(t, filepath.Join(".agents", "skills", name, "SKILL.md"), name, false)
