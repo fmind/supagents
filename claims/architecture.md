@@ -8,10 +8,10 @@ System boundaries, offline package layers, and confined workspace storage.
 
 ## Overview
 
-| Status        | ID                                                                                      | Title                                                 | Source                                                                                      |
-| ------------- | --------------------------------------------------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| Status | ID | Title | Source |
+| --- | --- | --- | --- |
 | [implemented] | [ARCH-BOUNDARIES](#arch-boundaries-cli-go-sdk-and-storage-boundaries-enforce-contracts) | CLI, Go SDK, and storage boundaries enforce contracts | [`claim_architecture_test.go`](../claim_architecture_test.go) (`TestClaimSystemBoundaries`) |
-| [implemented] | [ARCH-LAYERS](#arch-layers-packages-follow-a-one-way-offline-layer-dag)                 | Packages follow a one-way offline layer DAG           | [`claim_architecture_test.go`](../claim_architecture_test.go) (`TestClaimPackageLayers`)    |
+| [implemented] | [ARCH-LAYERS](#arch-layers-packages-follow-a-one-way-offline-layer-dag) | Packages follow a one-way offline layer DAG | [`claim_architecture_test.go`](../claim_architecture_test.go) (`TestClaimPackageLayers`) |
 
 ## Dependencies
 

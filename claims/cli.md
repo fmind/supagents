@@ -8,10 +8,10 @@ Help, version, exit codes, JSON envelopes, environment overrides, and color cont
 
 ## Overview
 
-| Status        | ID                                                                                  | Title                                                           | Source                                                                          |
-| ------------- | ----------------------------------------------------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| [implemented] | [CLI-EXIT](#cli-exit-cli-honors-side-effect-free-help-version-and-posix-exit-codes) | CLI honors side-effect-free help, version, and POSIX exit codes | [`claim_cli_test.go`](../claim_cli_test.go) (`TestClaimCLIExitCodesAndHelp`)    |
-| [implemented] | [CLI-JSON](#cli-json-commands-emit-stable-json-envelopes-and-honor-env-overrides)   | Commands emit stable JSON envelopes and honor env overrides     | [`claim_cli_test.go`](../claim_cli_test.go) (`TestClaimCLIJSONAndEnvOverrides`) |
+| Status | ID | Title | Source |
+| --- | --- | --- | --- |
+| [implemented] | [CLI-EXIT](#cli-exit-cli-honors-side-effect-free-help-version-and-posix-exit-codes) | CLI honors side-effect-free help, version, and POSIX exit codes | [`claim_cli_test.go`](../claim_cli_test.go) (`TestClaimCLIExitCodesAndHelp`) |
+| [implemented] | [CLI-JSON](#cli-json-commands-emit-stable-json-envelopes-and-honor-env-overrides) | Commands emit stable JSON envelopes and honor env overrides | [`claim_cli_test.go`](../claim_cli_test.go) (`TestClaimCLIJSONAndEnvOverrides`) |
 
 ## Dependencies
 

@@ -8,11 +8,11 @@ Ownership markers, symlink and scope confinement, YAML alias rejection, and glob
 
 ## Overview
 
-| Status        | ID                                                                                        | Title                                                             | Source                                                                                                             |
-| ------------- | ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| [implemented] | [SEC-ALIAS](#sec-alias-yaml-aliases-fail-closed-and-auto-global-clean-requires-consent)   | YAML aliases fail closed and auto-global clean requires consent   | [`claim_security_test.go`](../claim_security_test.go) (`TestClaimRejectsYAMLAliasesAndRequiresGlobalCleanConsent`) |
-| [implemented] | [SEC-OWNER](#sec-owner-build-refuses-handwritten-overwrites-before-writing-any-target)    | Build refuses handwritten overwrites before writing any target    | [`claim_security_test.go`](../claim_security_test.go) (`TestClaimRefusesUnownedOverwrite`)                         |
-| [implemented] | [SEC-SCOPE](#sec-scope-symlinked-output-directory-escaping-scope-fails-closed-everywhere) | Symlinked output directory escaping scope fails closed everywhere | [`claim_security_test.go`](../claim_security_test.go) (`TestClaimRejectsSymlinkOutputDirEscapingScope`)            |
+| Status | ID | Title | Source |
+| --- | --- | --- | --- |
+| [implemented] | [SEC-ALIAS](#sec-alias-yaml-aliases-fail-closed-and-auto-global-clean-requires-consent) | YAML aliases fail closed and auto-global clean requires consent | [`claim_security_test.go`](../claim_security_test.go) (`TestClaimRejectsYAMLAliasesAndRequiresGlobalCleanConsent`) |
+| [implemented] | [SEC-OWNER](#sec-owner-build-refuses-handwritten-overwrites-before-writing-any-target) | Build refuses handwritten overwrites before writing any target | [`claim_security_test.go`](../claim_security_test.go) (`TestClaimRefusesUnownedOverwrite`) |
+| [implemented] | [SEC-SCOPE](#sec-scope-symlinked-output-directory-escaping-scope-fails-closed-everywhere) | Symlinked output directory escaping scope fails closed everywhere | [`claim_security_test.go`](../claim_security_test.go) (`TestClaimRejectsSymlinkOutputDirEscapingScope`) |
 
 ## Dependencies
 

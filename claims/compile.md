@@ -8,11 +8,11 @@ End-to-end scaffolding, compilation, drift checking, listing, and cleanup across
 
 ## Overview
 
-| Status        | ID                                                                                            | Title                                                                 | Source                                                                                         |
-| ------------- | --------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| [implemented] | [COMP-ALL](#comp-all-default-init-scaffolds-all-bundled-targets-and-compiles-cleanly)         | Default init scaffolds all bundled targets and compiles cleanly       | [`claim_compile_test.go`](../claim_compile_test.go) (`TestClaimInitBuildCheckCleanAllTargets`) |
-| [implemented] | [COMP-CFG](#comp-cfg-custom-config-and-source-directory-redirect-outputs-cleanly)             | Custom config and source directory redirect outputs cleanly           | [`claim_compile_test.go`](../claim_compile_test.go) (`TestClaimCustomConfigAndChezmoiLayout`)  |
-| [implemented] | [COMP-DRIFT](#comp-drift-check-detects-missing-modified-and-obsolete-outputs-without-writing) | Check detects missing, modified, and obsolete outputs without writing | [`claim_compile_test.go`](../claim_compile_test.go) (`TestClaimCheckDetectsDriftAndDiff`)      |
+| Status | ID | Title | Source |
+| --- | --- | --- | --- |
+| [implemented] | [COMP-ALL](#comp-all-default-init-scaffolds-all-bundled-targets-and-compiles-cleanly) | Default init scaffolds all bundled targets and compiles cleanly | [`claim_compile_test.go`](../claim_compile_test.go) (`TestClaimInitBuildCheckCleanAllTargets`) |
+| [implemented] | [COMP-CFG](#comp-cfg-custom-config-and-source-directory-redirect-outputs-cleanly) | Custom config and source directory redirect outputs cleanly | [`claim_compile_test.go`](../claim_compile_test.go) (`TestClaimCustomConfigAndChezmoiLayout`) |
+| [implemented] | [COMP-DRIFT](#comp-drift-check-detects-missing-modified-and-obsolete-outputs-without-writing) | Check detects missing, modified, and obsolete outputs without writing | [`claim_compile_test.go`](../claim_compile_test.go) (`TestClaimCheckDetectsDriftAndDiff`) |
 
 ## Dependencies
 

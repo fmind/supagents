@@ -8,10 +8,10 @@ Deduplicated post-order DAG inheritance for _*.md partials, {{BODY}} slots, and 
 
 ## Overview
 
-| Status        | ID                                                                                           | Title                                                                  | Source                                                                                              |
-| ------------- | -------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| [implemented] | [PART-DAG](#part-dag-diamond-partial-inheritance-deduplicates-ancestors-and-honors-opt-outs) | Diamond partial inheritance deduplicates ancestors and honors opt-outs | [`claim_partials_test.go`](../claim_partials_test.go) (`TestClaimPartialDiamondAndOptOut`)          |
-| [implemented] | [PART-FAIL](#part-fail-cyclic-and-symlinked-partials-fail-closed-before-any-writes)          | Cyclic and symlinked partials fail closed before any writes            | [`claim_partials_test.go`](../claim_partials_test.go) (`TestClaimPartialCycleAndSymlinkFailClosed`) |
+| Status | ID | Title | Source |
+| --- | --- | --- | --- |
+| [implemented] | [PART-DAG](#part-dag-diamond-partial-inheritance-deduplicates-ancestors-and-honors-opt-outs) | Diamond partial inheritance deduplicates ancestors and honors opt-outs | [`claim_partials_test.go`](../claim_partials_test.go) (`TestClaimPartialDiamondAndOptOut`) |
+| [implemented] | [PART-FAIL](#part-fail-cyclic-and-symlinked-partials-fail-closed-before-any-writes) | Cyclic and symlinked partials fail closed before any writes | [`claim_partials_test.go`](../claim_partials_test.go) (`TestClaimPartialCycleAndSymlinkFailClosed`) |
 
 ## Dependencies
 

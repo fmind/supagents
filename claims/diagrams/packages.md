@@ -9,7 +9,12 @@ Metadata:
 - Packages: 9
 - Direct imports: 16 (11 shown after transitive reduction)
 - Proven by: [ARCH-LAYERS](../architecture.md#arch-layers-packages-follow-a-one-way-offline-layer-dag) ([`claim_architecture_test.go`](../../claim_architecture_test.go))
-- Verified policies: `forbid deps . -> net/http`, `forbid deps . -> os/exec`, `forbid deps internal/frontmatter -> os/exec`, `forbid deps internal/fsutil -> os/exec`, `strict acyclic layers`
+- Verified policies:
+  - `forbid deps . -> net/http`
+  - `forbid deps . -> os/exec`
+  - `forbid deps internal/frontmatter -> os/exec`
+  - `forbid deps internal/fsutil -> os/exec`
+  - `strict acyclic layers`
 
 ```mermaid
 flowchart TB
